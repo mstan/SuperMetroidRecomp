@@ -77,7 +77,10 @@ def main():
         print(name, "passed", flush=True)
         return text
 
-    def capture(name, script, *, record=True, fixture=None, wide=False, extra=None, paced=False):
+    def capture(name, script, *, record=True, fixture=None, wide=False, extra=None, paced=None):
+        # Recording runs at the player's 60 Hz: an unthrottled Release build
+        # outruns the bounded writer, which then stops capture by design.
+        paced = record if paced is None else paced
         directory = work / name
         directory.mkdir()
         (directory / "logs").mkdir()
