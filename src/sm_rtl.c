@@ -2,7 +2,6 @@
 #include "sm_renderer.h"
 #include "sm_spc_player.h"
 #include "sm_pause_options.h"
-#include "sm_replay.h"
 #include "sm_activity.h"
 #include "sm_rooms.h"
 #include "sm_direct_missile.h"
@@ -225,7 +224,6 @@ void SmStateLoadExtra(struct SaveLoadInfo *sli, uint32_t version) {
 }
 
 void SmOnStateLoaded(uint32_t version) {
-  SmReplayStateLoaded();
   if (!g_loaded_file_state_valid) {
     fprintf(stderr, "[sm_state] loaded legacy/incompatible v%u snapshot; "
             "native continuation not restored\n", (unsigned)version);

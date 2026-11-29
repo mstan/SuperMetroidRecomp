@@ -1294,3 +1294,19 @@ Tracking: `beads-8wg.6.25`.
 Engine PR221/222 and title PR45 are merged. Owner conversation accepted the presented final Metroid minimap and gameplay/rewind handoff; no saved selector launch trace exists. Exact automated/independent candidate40660be1 and paired binary evidence are retained in central Beads beads-8wg.2.172. Current main preserves the released wall, eye, lava and padding fixes. Widened clamped-eye rows bypass native-center reuse, and planned composition applies the same unused-screen matte as the reference. Camera behavior is unchanged; simple clamps remain deferred for transition discontinuities.
 
 Stable0.3.19 pins the merged engine and explicitly enables qualified row/center options for Windows x64 releases. Source defaults remain OFF, custom presentation stays opt-in, and other platforms retain their fallbacks. Regenerate immutable identity for the final pin/version; generated inputs stay private.
+
+## 2026-11-28: Gameplay Diagnostics moved into the engine
+
+The recorder that `sm_replay.c` carried (segments, eviction, checkpoints,
+playback, CLI, audio report, exit status) is now snesrecomp's shared
+`runner/src/diagnostics/replay_session.c`, also used by Mega Man X.
+`sm_replay.c` only describes what SM records: per-input settings, the
+WRAM/CPU/APU/VRAM regions, resident rooms (`R`) and the raster viewport
+(`V`). The host owns `--replay-diagnostic` through
+`SnesDesktopHostGame.replay_session`; the engine counts state loads and
+hashes the source ROM image. Format is SMREPLAY 6 (a `RECORDS RV` header
+line). Older formats are not read: their build identity never matched a
+newer release anyway. The game's private `tools/replay_diagnostic.py`
+and its inspector test were replaced by the engine tool and its session
+test. The top-level project now enables CXX (the shared diagnostics core
+is C++), and `sm_map_test` links the mod core that `sha256.c` delegates to.
