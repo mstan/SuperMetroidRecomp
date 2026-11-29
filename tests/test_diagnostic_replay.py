@@ -17,7 +17,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("diagnostic", ROOT / "tools/replay_diagnostic.py")
+# The shared snesrecomp Gameplay Diagnostics helper (shipped as replay_diagnostic.py).
+TOOL = Path(os.environ.get("SNESRECOMP_ROOT", ROOT / "snesrecomp")) / "tools/replay_diagnostic.py"
+spec = importlib.util.spec_from_file_location("diagnostic", TOOL)
 diagnostic = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(diagnostic)
 CONFIG = """[General]
@@ -75,7 +77,10 @@ def main():
         print(name, "passed", flush=True)
         return text
 
-    def capture(name, script, *, record=True, fixture=None, wide=False, extra=None, paced=False):
+    def capture(name, script, *, record=True, fixture=None, wide=False, extra=None, paced=None):
+        # Recording runs at the player's 60 Hz: an unthrottled Release build
+        # outruns the bounded writer, which then stops capture by design.
+        paced = record if paced is None else paced
         directory = work / name
         directory.mkdir()
         (directory / "logs").mkdir()
@@ -107,7 +112,7 @@ def main():
     def replay(path, name, expect=0, until=None):
         destination = work / name
         destination.mkdir()
-        command = [sys.executable, str(ROOT / "tools/replay_diagnostic.py"), str(path),
+        command = [sys.executable, str(TOOL), str(path),
                    "--exe", str(exe), "--rom", str(rom), "--headless", "--work-dir", str(destination / "reproduction")]
         if until:
             command += ["--until", str(until)]
@@ -171,13 +176,18 @@ def main():
     text = replay(malformed, "malformed-state-rejected", expect=2)
     if "incompatible machine checkpoint" not in text:
         raise AssertionError("runtime did not reject the malformed checkpoint")
-    incomplete = altered("interrupted-input", lambda lines: lines[:-2])
+    # Each execution is I, H, R (resident rooms), V (raster viewport).
+    incomplete = altered("interrupted-input", lambda lines: lines[:-3])
     text = replay(incomplete, "interrupted-rejected", expect=2)
     if "incomplete checkpoint after input" not in text:
         raise AssertionError("interrupted final input was not executed")
+    rooms = altered("interrupted-rooms-input", lambda lines: lines[:-2])
+    text = replay(rooms, "interrupted-rooms-rejected", expect=2)
+    if "incomplete per-execution record" not in text:
+        raise AssertionError("interrupted room record was not reported")
     raster = altered("interrupted-raster-input", lambda lines: lines[:-1])
     text = replay(raster, "interrupted-raster-rejected", expect=2)
-    if "incomplete raster record" not in text:
+    if "incomplete render record" not in text:
         raise AssertionError("interrupted raster was not executed")
     def mismatch(lines):
         i = next(i for i, line in enumerate(lines) if line.startswith("H "))

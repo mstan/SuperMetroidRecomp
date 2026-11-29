@@ -88,10 +88,11 @@ can lose the unflushed tail; the worker flushes every 100 ms.
 Capture supports the default LLE execution mode. Optional HLE's suspended host
 fiber cannot be restored in another process; recording suspends with a warning
 in that mode. Run-ahead also suspends capture, as in MMX. Leave run-ahead off
-when collecting a report. Set `SM_REPLAY_RECORD=0` to opt out of recording.
+when collecting a report. Untick Gameplay Diagnostics to stop recording;
+`SM_REPLAY_RECORD=0` (off) or `=1` (on) overrides the saved choice for one launch.
 Ordinary game sessions retain normal audio and SRAM behavior.
 
-The release includes `replay_diagnostic.py` for developers/support (Python 3.8+
+The release includes snesrecomp's shared `replay_diagnostic.py` for developers/support (Python 3.11+; `--check` needs 3.8+;
 only needed for this optional tool). Use the exact recording release and
 platform, plus your own matching ROM:
 

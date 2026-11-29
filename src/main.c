@@ -109,13 +109,6 @@ bool SmDisplay_GetPlayer(SmPlayerView *player) {
 }
 
 static void SmAfterConfig(void) {
-  if (SmReplayPlaying()) {
-    g_config.autosave = false;
-    /* The host writes SRAM on exit even without autosave. Playback must never
-     * overwrite the player's progress, including direct CLI playback. */
-    RtlSetSaveRoot("replay-saves");
-    RtlSetQuickSaveRoot("replay-saves");
-  }
   if (!SmVideoLoad(&g_sm_video, kSmVideoConfig))
     fprintf(stderr, "[video] Invalid settings in %s; valid entries retained.\n", kSmVideoConfig);
   SmRendererReset();
@@ -135,7 +128,6 @@ static void SmAfterConfig(void) {
 }
 
 static void SmOnRomLoaded(const uint8_t *rom, size_t size) {
-  SmReplayRomLoaded(rom, (unsigned)size);
   SmRendererSetRom(rom, size);
   SmRoomsSetRom(rom,size);
 }
@@ -187,7 +179,7 @@ static void SmEndSimFrame(const uint8_t *field, unsigned number) {
   if (SmCustomRendererEnabled())
     SmRendererEndFrame((const uint32_t *)field);
 #endif
-  SmReplayRendered();
+  SnesReplaySessionRendered();
   const char *capture_frame = getenv("SM_CAPTURE_FRAME");
   const char *capture_path = getenv("SM_CAPTURE_PATH");
   if (capture_frame && capture_path && number == strtoul(capture_frame, NULL, 10))
@@ -370,12 +362,6 @@ static void SmWriteWramProbe(void) {
 }
 
 static void SmAfterRunFrame(const SnesDesktopHostFrameStats *st) {
-#if defined(SNESRECOMP_HAS_AUDIO_REPORT_DIAGNOSTICS)
-  snesrecomp_desktop_audio_diagnostics(SmReplayDiagnosticsEnabled(), st, 0);
-#endif
-  if (SmReplayPlaying() && (SmReplayFinished() || SmReplayFailed())) {
-    SDL_Event quit = {0}; quit.type = SDL_QUIT; SDL_PushEvent(&quit);
-  }
   static int wram_probe_checked;
   if (!wram_probe_checked) {
     wram_probe_checked = 1;
@@ -412,12 +398,6 @@ static void SmAfterRunFrame(const SnesDesktopHostFrameStats *st) {
 }
 
 static const char *const kInputActions[] = {"Fire missile"};
-static void SmShutdown(void) {
-#if defined(SNESRECOMP_HAS_AUDIO_REPORT_DIAGNOSTICS)
-  snesrecomp_desktop_audio_diagnostics(SmReplayDiagnosticsEnabled(), NULL, 1);
-#endif
-  SmReplayShutdown();
-}
 
 static const SnesDesktopHostGame kSuperMetroidHost = {
   .display_name = "Super Metroid",
@@ -452,7 +432,9 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .on_rom_loaded = &SmOnRomLoaded,
   .on_reset = &SmOnReset,
   .after_run_frame = &SmAfterRunFrame,
-  .on_shutdown = &SmShutdown,
+  /* Gameplay Diagnostics: the host owns --replay-diagnostic, playback
+   * isolation, the audio report, exit status and draining. */
+  .replay_session = &kSmReplaySession,
   .keep_pacing_debt = &SmKeepPacingDebt,
 
   .prepare_frame = &SmPrepareFrame,
@@ -480,24 +462,5 @@ int main(int argc, char **argv) {
           0
 #endif
   );
-  for (int i = 1; i < argc; ++i) {
-    if (!strcmp(argv[i], "--config") && i + 1 < argc)
-      SmReplaySetConfigPath(argv[i + 1]);
-    if (strcmp(argv[i], "--replay-diagnostic")) continue;
-    if (i + 1 >= argc || !SmReplayPlayback(argv[i + 1])) return 2;
-    memmove(argv + i, argv + i + 2, (size_t)(argc - i - 1) * sizeof(*argv));
-    argc -= 2; --i;
-  }
-  if (SmReplayPlaying()) {
-    for (int i = 1; i < argc; ++i) {
-      if (!strcmp(argv[i], "--resume-state") || !strcmp(argv[i], "--script")) {
-        fprintf(stderr, "Replay playback cannot be combined with --resume-state or --script.\n");
-        SmReplayShutdown();
-        return 2;
-      }
-    }
-  }
-  int result = snesrecomp_desktop_main(&kSuperMetroidHost, argc, argv);
-  SmReplayShutdown();
-  return SmReplayPlaying() && (SmReplayFailed() || !SmReplayFinished()) ? 2 : result;
+  return snesrecomp_desktop_main(&kSuperMetroidHost, argc, argv);
 }

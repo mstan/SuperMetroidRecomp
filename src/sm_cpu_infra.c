@@ -15,7 +15,7 @@
 
 static bool SmFrameBegin(uint32_t *inputs) {
   if (!SmActivityFrameBegin()) return false;
-  if (!SmReplayBegin(inputs)) return false;
+  if (!SnesReplaySessionBegin(inputs)) return false;
   SmDirectMissileFrame(inputs);
   SmGlobalControlsApply(g_ram);
   if (!SmRoomCollisionFrameBegin()) return false;
@@ -56,7 +56,7 @@ const RtlGameInfo kSuperMetroidGameInfo = {
   .hardware_reset = &SmHardwareReset,
   .run_frame = &RunOneFrameOfGame,
   .frame_begin = &SmFrameBegin,
-  .frame_end = &SmReplayEnd,
+  .frame_end = &SnesReplaySessionEnd,
   .draw_ppu_frame = &SmDrawPpuFrame,
   .save_name_prefix = "save",
   .state_save_extra = &SmStateSaveExtra,

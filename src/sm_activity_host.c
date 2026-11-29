@@ -67,7 +67,7 @@ bool SmActivityFrameBegin(void) {
   if (network_active()) {
     if (network_error || !network_profile_valid) return false;
     SmActivityRestore(network_extra);
-  } else if (!RtlSpeculativeFrame() && !SmReplayPlaying()) {
+  } else if (!RtlSpeculativeFrame() && !SnesReplaySessionPlaying()) {
     network_profile_valid = local_profile_valid = false;
     SmActivityRestore(local_view());
   }

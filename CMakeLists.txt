@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SuperMetroidSNESRecomp VERSION 0.4.14 LANGUAGES C)
+project(SuperMetroidSNESRecomp VERSION 0.4.14 LANGUAGES C CXX)
 
 # Cross-platform (macOS/Linux/MinGW) build for SuperMetroidSNESRecomp.
 #
@@ -146,8 +146,6 @@ if(BUILD_TESTING AND NOT ANDROID)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/coverage_campaign_test.py)
     set_tests_properties(sm_coverage_campaign PROPERTIES
         ENVIRONMENT "PYTHONPATH=${SNESRECOMP_ROOT}/recompiler")
-    add_test(NAME sm_replay_inspector
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_diagnostic_test.py)
     add_subdirectory(${SNESRECOMP_ROOT}/runner/tests/diagnostics diagnostic-writer-tests)
 
 endif()
@@ -337,6 +335,7 @@ if(BUILD_TESTING AND NOT ANDROID)
         src/mods/sm_map_view.c src/mods/sm_map_art.c
         ${SNESRECOMP_ROOT}/runner/src/sha256.c ${SNESRECOMP_ROOT}/runner/src/snes_overlay_draw.c)
     target_include_directories(sm_map_test PRIVATE src/mods ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
+    target_link_libraries(sm_map_test PRIVATE recomp-mod-core::core) # sha256.c delegates to it
     add_test(NAME sm_map_views COMMAND sm_map_test)
     add_executable(sm_quit_test tests/sm_quit_test.c src/mods/sm_return_to_title_plugin.c)
     target_include_directories(sm_quit_test PRIVATE src/mods ${SNESRECOMP_RUNNER_INCLUDE_DIRS})

@@ -258,7 +258,7 @@ Engine policy (`snesrecomp/docs/MOD_PACKAGES.md`, `MOD_AUTHORING.md`):
 | `SmModOption(SmModValue *out, pkg, feature, option, fallback)` | `src/mods/sm_mod_support.{h,c}` | Reads a feature option into a caller-owned buffer. A shared static buffer broke plugins that read two options. |
 | `SmModArmHooks` | `src/mods/sm_mod_support.c` | Arms a list of hooks; a reset callback disarms them. The generated declarations own the flags; there is no separate title-specific capacity limit. |
 | `SmModReadRom16` | `src/mods/sm_mod_support.c` | Read-only cartridge access for stock PLM scripts. ROM-writing helpers have been deleted (6.1). |
-| SMREPLAY 3 | `src/sm_replay.c` | The replay header carries `MODS %08x`, a hash of the effective mod set. A reader rejects a mismatch. `tools/replay_diagnostic.py` understands format 3. |
+| SMREPLAY 6 | `src/sm_replay.c` on engine `runner/src/diagnostics/replay_session.c` | The shared Gameplay Diagnostics header carries `MODS %08x`, a hash of the effective mod set; playback rejects a mismatch. `snesrecomp/tools/replay_diagnostic.py` reads it. |
 
 **Mod state.** The file is `<build>/mods/preloaded/state.toml`, holding
 `[[package]]` and `[[feature]]` entries with `enabled = true`, plus a
