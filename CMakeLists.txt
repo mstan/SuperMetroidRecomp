@@ -362,7 +362,8 @@ if(BUILD_TESTING AND NOT ANDROID)
     endforeach()
     foreach(sm_video_target sm_video_test sm_pause_options_test sm_render_capture sm_render_capture_native)
         target_sources(${sm_video_target} PRIVATE
-            ${SNESRECOMP_ROOT}/runner/src/desktop/widescreen_mod.c)
+            ${SNESRECOMP_ROOT}/runner/src/desktop/widescreen_mod.c
+            ${SNESRECOMP_ROOT}/runner/src/desktop/settings_mod.c)
     endforeach()
     if(NOT WIN32)
         target_link_libraries(sm_video_test PRIVATE m)
