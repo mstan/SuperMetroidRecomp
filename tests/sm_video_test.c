@@ -1,10 +1,16 @@
 #include "sm_mods.h"
 #include "host_clock.h"
+#include "mod_provider_compose.h"
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static const RecompLauncherCModProvider *PresentationProvider(SmVideoSettings *settings, const char *path) {
+  const RecompLauncherCModProvider *game = SmModsProvider(settings, path);
+  return snes_mod_provider_compose(SnesWidescreenModProvider(SmWidescreenDeclaration()), game);
+}
 
 static void geometry(void) {
   SmVideoSettings s;
@@ -80,7 +86,7 @@ static void clock_invariance(void) {
 static void mods_and_persistence(const char *path) {
   SmVideoSettings s, loaded;
   SmVideoDefaults(&s);
-  const RecompLauncherCModProvider *p=SmModsProvider(&s,path);
+  const RecompLauncherCModProvider *p=PresentationProvider(&s,path);
   assert(p->feature_count(p->ctx) == 4);
   assert(p->package_count(p->ctx) == 4);
   RecompLauncherCModFeature initial;
@@ -94,7 +100,7 @@ static void mods_and_persistence(const char *path) {
     assert(p->feature_get(p->ctx, index, &feature));
     assert(!strcmp(package.id, feature.package_id));
     assert(feature.author[0] && feature.source_name[0]);
-    assert(!strcmp(feature.source_url, "https://github.com/mstan/SuperMetroidRecomp"));
+    assert(!strcmp(feature.source_url, index ? "https://github.com/mstan/SuperMetroidRecomp" : "https://github.com/RetroPortingToolKit/snesrecomp"));
     assert(!strcmp(package.source_url, feature.source_url));
     assert(package.enabled == (index == 3) && feature.enabled == (index == 3));
     assert(feature.option_count == (index == 3 ? 0 : index == 2 ? 3 : index == 1 ? 1 : 2));
@@ -163,12 +169,12 @@ static void mods_and_persistence(const char *path) {
    * The valid config is a file, so it cannot also be a parent directory. */
   char bad_path[1024];
   assert(snprintf(bad_path,sizeof(bad_path),"%s/invalid-child.ini",path) < (int)sizeof(bad_path));
-  p=SmModsProvider(&s,bad_path);
+  p=PresentationProvider(&s,bad_path);
   assert(!p->commit(p->ctx,NULL));
   assert(p->last_error(p->ctx) && p->last_error(p->ctx)[0]);
   assert(SmVideoLoad(&loaded,path));
   assert(loaded.enhanced && loaded.fps_enabled && loaded.fps==165);
-  p=SmModsProvider(&s,path);
+  p=PresentationProvider(&s,path);
   assert(p->feature_enable(p->ctx,"sm-diagnostics","replay-recording",0));
   assert(!s.replay_recording && !s.enhanced && !s.fps_enabled);
   assert(p->commit(p->ctx,NULL));
@@ -197,7 +203,7 @@ static void mods_and_persistence(const char *path) {
   fputs("[SuperMetroidVideo]\nContinuousRoomsEnabled=1\nEnhancedRenderer=0\nConnectedRooms=0\n",legacy);assert(!fclose(legacy));
   assert(SmVideoLoad(&loaded,path) && !loaded.enhanced && loaded.connected_rooms);
   assert(!remove(path));
-  SmVideoDefaults(&s);p=SmModsProvider(&s,path);
+  SmVideoDefaults(&s);p=PresentationProvider(&s,path);
   for (int wide=0;wide<2;++wide) for(int rooms=0;rooms<2;++rooms) {
     assert(p->feature_enable(p->ctx,"sm-widescreen","widescreen",wide));
     assert(p->feature_enable(p->ctx,"sm-continuous-rooms","continuous-rooms",rooms));

@@ -155,7 +155,9 @@ include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
 if(BUILD_TESTING AND NOT ANDROID)
     add_executable(sm_video_test
         tests/sm_video_test.c src/sm_video.c src/sm_mods.c
+        ${SNESRECOMP_ROOT}/runner/src/mod_provider_compose.c
         ${SNESRECOMP_ROOT}/runner/src/desktop/host_clock.c)
+    target_compile_definitions(sm_video_test PRIVATE RECOMP_LAUNCHER=1)
     target_include_directories(sm_video_test PRIVATE src ${RECOMP_UI_ROOT}/src
         ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
         ${SNESRECOMP_ROOT}/runner/src/desktop)
