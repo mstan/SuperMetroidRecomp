@@ -427,6 +427,7 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .create_spc_player = &SmSpcPlayer_Create,
 #if defined(RECOMP_LAUNCHER)
   .mods_provider = &SmMods,
+  .widescreen_mod = &SmWidescreenDeclaration,
 #endif
   .after_config = &SmAfterConfig,
   .on_rom_loaded = &SmOnRomLoaded,

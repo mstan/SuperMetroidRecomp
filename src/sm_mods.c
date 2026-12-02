@@ -32,7 +32,7 @@ static int identity(const char *package, const char *feature) {
     if (!strcmp(package, packages[i]) && !strcmp(feature, features[i])) return i;
   return -1;
 }
-static int count(void *ctx) { (void)ctx; return BUILTIN_COUNT; }
+static int count(void *ctx) { (void)ctx; return BUILTIN_COUNT - 1; }
 static int enabled(int index) {
   switch (index) {
     case CONTINUOUS_ROOMS: return video->connected_rooms;
@@ -43,6 +43,8 @@ static int enabled(int index) {
 }
 static int package_get(void *ctx, int i, RecompLauncherCModPackage *out) {
   (void)ctx;
+  if (i < 0 || i >= BUILTIN_COUNT - 1) return 0;
+  ++i; /* Widescreen is supplied by the engine declaration. */
   if (!out || i < 0 || i >= BUILTIN_COUNT) return 0;
   memset(out, 0, sizeof(*out));
   COPY(out->id, packages[i]); COPY(out->name, names[i]); COPY(out->version, versions[i]);
@@ -54,6 +56,8 @@ static int package_get(void *ctx, int i, RecompLauncherCModPackage *out) {
 }
 static int feature_get(void *ctx, int i, RecompLauncherCModFeature *out) {
   (void)ctx;
+  if (i < 0 || i >= BUILTIN_COUNT - 1) return 0;
+  ++i;
   if (!out || i < 0 || i >= BUILTIN_COUNT) return 0;
   memset(out, 0, sizeof(*out));
   COPY(out->id, features[i]); COPY(out->package_id, packages[i]);
@@ -174,6 +178,37 @@ static int commit(void *ctx, const char *image) {
   COPY(error, "Unable to save sm-video.ini"); return 0;
 }
 static const char *last_error(void *ctx) { (void)ctx; return error; }
+
+static void widescreen_get(void *ctx, SnesWidescreenSettings *out) {
+  (void)ctx;
+  out->enabled = video->enhanced && video->aspect != SM_ASPECT_STOCK;
+  out->aspect = video->aspect == SM_ASPECT_FIT || video->aspect == SM_ASPECT_STOCK
+      ? SNES_WIDESCREEN_FIT : (int)video->aspect;
+  out->hud_anchored = video->hud_anchored;
+}
+static int widescreen_apply(void *ctx, const SnesWidescreenSettings *settings) {
+  (void)ctx;
+  SmAspect aspect = settings->aspect == SNES_WIDESCREEN_FIT
+      ? SM_ASPECT_FIT : (SmAspect)settings->aspect;
+  if ((video->enhanced != (settings->enabled != 0) || video->aspect != aspect) &&
+      !SmActivityGeometryMutable()) {
+    COPY(error, "The initial host view stays fixed during this netplay match.");
+    return 0;
+  }
+  video->enhanced = settings->enabled != 0;
+  video->aspect = aspect;
+  video->hud_anchored = settings->hud_anchored != 0;
+  return 1;
+}
+static int widescreen_save(void *ctx) { return commit(ctx, NULL); }
+const SnesWidescreenMod *SmWidescreenDeclaration(void) {
+  static const SnesWidescreenMod declaration = {
+    .package_id = "sm-widescreen", .feature_id = "widescreen", .hud_option = 1,
+    .get = widescreen_get, .apply = widescreen_apply,
+    .save = widescreen_save, .last_error = last_error,
+  };
+  return &declaration;
+}
 
 const RecompLauncherCModProvider *SmModsProvider(SmVideoSettings *settings,
                                                const char *config_path) {

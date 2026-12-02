@@ -1,0 +1,11 @@
+{
+  "executable": "SuperMetroidSNESRecomp",
+  "name": "Super Metroid",
+  "players": 1,
+  "identity": "rom_identity.txt",
+  "mods": "mods/preloaded",
+  "widescreen": true,
+  "netplay": false,
+  "cfg_dir": "recomp",
+  "cover": "recomp/launcher/boxart.tga"
+}

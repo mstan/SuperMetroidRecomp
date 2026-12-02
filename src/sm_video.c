@@ -1,6 +1,7 @@
 /* Presentation geometry and cadence adapted from FZeroRecomp's custom renderer. */
 #include "sm_video.h"
 #include "host_clock.h"
+#include "widescreen_mod.h"
 
 #include <errno.h>
 #include <math.h>
@@ -81,9 +82,12 @@ SmViewport SmCalculateViewport(const SmVideoSettings *s, int w, int h) {
   }
   /* Stock pixels have display aspect 7:6. Keep that scale at every width;
    * round to an even width so the stock center remains exactly centered. */
-  int width = 2 * (int)floor((256.0 * aspect / (4.0 / 3.0)) / 2.0 + 0.5);
-  if (width < 256) width = 256;
-  if (width > SM_MAX_WIDTH) width = SM_MAX_WIDTH;
+  SnesWidescreenSettings widescreen = {
+      .enabled = s->enhanced && s->aspect != SM_ASPECT_STOCK,
+      .aspect = s->aspect == SM_ASPECT_FIT ? SNES_WIDESCREEN_FIT : (int)s->aspect,
+  };
+  int width = SnesWidescreenFrameWidth(&widescreen, w, h,
+                                     SM_STOCK_WIDTH, SM_HEIGHT, SM_MAX_WIDTH);
   return (SmViewport){width, (width - 256) / 2, aspect, width > 256};
 }
 
