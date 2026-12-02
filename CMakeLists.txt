@@ -58,7 +58,7 @@ endif()
 
 # Gameplay and QoL features ship as packages for the engine's mod runtime
 # (snesrecomp docs/MOD_PACKAGES.md); widescreen and presentation FPS stay
-# built-in features (src/sm_mods.c) on the same Mods page.
+# built-in features (src/presentation_settings.c) on the same Mods page.
 include(${SNESRECOMP_ROOT}/cmake/SnesGame.cmake)
 
 # Releases contain the complete native program. Missing generated code must
@@ -149,7 +149,7 @@ include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
 
 if(BUILD_TESTING AND NOT ANDROID)
     add_executable(sm_video_test
-        tests/sm_video_test.c src/sm_video.c src/sm_mods.c
+        tests/sm_video_test.c src/sm_video.c src/presentation_settings.c
         ${SNESRECOMP_ROOT}/runner/src/mod_provider_compose.c
         ${SNESRECOMP_ROOT}/runner/src/desktop/host_clock.c)
     target_compile_definitions(sm_video_test PRIVATE RECOMP_LAUNCHER=1)
@@ -397,7 +397,7 @@ set(SM_HOST_SOURCES
     # game-specific runtime
     src/gen_stubs.c
     src/main.c            # host shim: identity + this title's hooks
-    src/sm_startup.c      # session log, including launcher and early failures
+         # session log, including launcher and early failures
     src/sm_replay.c       # default bounded automatic diagnostic replay
     src/sm_rtl.c          # THE PORT: single-fiber frame model, NMI/IRQ, HDMA
     src/sm_cpu_infra.c    # RtlGameInfo registration
@@ -412,7 +412,7 @@ set(SM_HOST_SOURCES
     src/sm_activity.c src/sm_activity_host.c
     src/sm_pause_options.c # 3rd pause tab: the Game Options overlay
     src/sm_rom_glyphs.c    # M2 ROM glyph rasterizer (no asset extraction)
-    src/sm_mods.c         # built-in presentation mod provider
+    src/presentation_settings.c         # built-in presentation mod provider
     # Gameplay/QoL mod plugins, selected by mods/preloaded packages
     src/mods/sm_mod_support.c
     src/mods/sm_mod_overlay.c
@@ -449,35 +449,9 @@ set(SM_HOST_SOURCES
     src/mods/sm_map_plugin.c
 )
 
-find_package(Git REQUIRED)
-execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE SM_REPLAY_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-file(GLOB SM_REPLAY_ID_INPUTS CONFIGURE_DEPENDS
-    src/*.c src/*.h src/*.inc src/mods/*.c src/mods/*.h recomp/*.cfg profiles/*.json)
-list(APPEND SM_REPLAY_ID_INPUTS ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
-    ${CMAKE_CURRENT_SOURCE_DIR}/framework_pins.txt ${CMAKE_CURRENT_SOURCE_DIR}/VERSION)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SM_REPLAY_ID_INPUTS})
-set(SM_REPLAY_SOURCE_ID "${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_RELEASE};${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_RELEASE};activity=${SM_VIEW_ACTIVITY};raster=${SM_RASTER_IMPL};row-plan=${SM_NATIVE_ROW_PLAN};center-reuse=${SM_NATIVE_CENTER_REUSE};apu-time=${SNESRECOMP_APU_TIME_IMPL};crc=${SNESRECOMP_CRC32_IMPL}")
-foreach(input IN LISTS SM_REPLAY_ID_INPUTS)
-    file(SHA256 ${input} input_hash)
-    string(APPEND SM_REPLAY_SOURCE_ID ";${input_hash}")
-endforeach()
-string(SHA256 SM_REPLAY_SOURCE_ID "${SM_REPLAY_SOURCE_ID}")
-string(SUBSTRING ${SM_REPLAY_SOURCE_ID} 0 16 SM_REPLAY_SOURCE_ID)
-string(APPEND SM_REPLAY_REVISION "-${SM_REPLAY_SOURCE_ID}")
-execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-    WORKING_DIRECTORY ${SNESRECOMP_ROOT}
-    OUTPUT_VARIABLE SM_REPLAY_ENGINE OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-set_property(SOURCE src/sm_replay.c APPEND PROPERTY COMPILE_DEFINITIONS
-    SM_REPLAY_REVISION="${SM_REPLAY_REVISION}" SM_REPLAY_ENGINE="${SM_REPLAY_ENGINE}"
-    SM_REPLAY_TARGET="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_C_COMPILER_ID}-${CMAKE_C_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}")
-string(SHA256 SM_SNAPSHOT_ID "${SM_REPLAY_SOURCE_ID};${SM_REPLAY_ENGINE};${CMAKE_SYSTEM_NAME};${CMAKE_SYSTEM_PROCESSOR};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};${CMAKE_BUILD_TYPE};${SNESRECOMP_ENABLE_TRACE}")
-string(SUBSTRING ${SM_SNAPSHOT_ID} 0 24 SM_SNAPSHOT_ID)
-set_property(SOURCE src/sm_rtl.c APPEND PROPERTY COMPILE_DEFINITIONS
-    SM_SNAPSHOT_ID="sm2-${SM_SNAPSHOT_ID}")
 snesrecomp_add_game(SuperMetroidSNESRecomp TIER2
     SOURCES ${SM_HOST_SOURCES}
+    IDENTITY_SOURCES src/sm_replay.c src/sm_rtl.c
     NATIVE_RENDERER src/sm_renderer_native.c
     REFERENCE_RENDERER src/sm_renderer.c
     RENDERER_DEFINE SM_NATIVE_RASTER

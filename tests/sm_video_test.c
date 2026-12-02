@@ -1,4 +1,4 @@
-#include "sm_mods.h"
+#include "presentation_settings.h"
 #include "host_clock.h"
 #include "mod_provider_compose.h"
 #include <assert.h>
@@ -8,7 +8,7 @@
 #include <string.h>
 
 static const RecompLauncherCModProvider *PresentationProvider(SmVideoSettings *settings, const char *path) {
-  const RecompLauncherCModProvider *game = SmModsProvider(settings, path);
+  const RecompLauncherCModProvider *game = SmPresentationSettings(settings, path);
   return snes_mod_provider_compose(SnesWidescreenModProvider(SmWidescreenDeclaration()), game);
 }
 

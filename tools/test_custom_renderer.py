@@ -257,7 +257,6 @@ def main() -> int:
             env['SNESRECOMP_DUMP_DIR'] = str(directory)
         env["SM_STATE_TRACE"] = "state.csv"
         env["SNESRECOMP_DEBUG_PORT"] = '0'
-        env['SNESRECOMP_EXECUTION_MODE'] = args.execution_policy
         env['SNESRECOMP_RUNAHEAD'] = str(args.run_ahead)
         env["SM_CAPTURE_FRAME"] = str(args.frames)
         env["SM_CAPTURE_PATH"] = "final.capture"
