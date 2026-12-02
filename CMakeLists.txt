@@ -16,15 +16,10 @@ option(SM_VIEW_ACTIVITY "Process enemies throughout the visible wider view" ON)
 add_compile_definitions(SM_VIEW_ACTIVITY=$<BOOL:${SM_VIEW_ACTIVITY}>)
 option(SM_RASTER_FULL_COPY "Use full-copy VRAM raster storage as the reference" OFF)
 # Use the host-native desktop profile on every supported build target.
-set(SM_RASTER_IMPL "NATIVE" CACHE STRING "Captured raster implementation (LLE or NATIVE)")
-set_property(CACHE SM_RASTER_IMPL PROPERTY STRINGS LLE NATIVE)
-if(SM_RASTER_IMPL STREQUAL "NATIVE")
-    set(SM_RENDERER_SOURCE src/sm_renderer_native.c)
-    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS SM_NATIVE_RASTER=1)
-elseif(SM_RASTER_IMPL STREQUAL "LLE")
-    set(SM_RENDERER_SOURCE src/sm_renderer.c)
+if(SNESRECOMP_ENGINE_PATH STREQUAL "lle")
+    set(SM_RASTER_IMPL LLE)
 else()
-    message(FATAL_ERROR "SM_RASTER_IMPL must be LLE or NATIVE")
+    set(SM_RASTER_IMPL NATIVE)
 endif()
 option(SM_NATIVE_ROW_PLAN "Plan full-view native Mode-1 composition per row" OFF)
 option(SM_NATIVE_CENTER_REUSE "Reuse qualified native-center pixels for discrete presentations" OFF)
@@ -408,7 +403,6 @@ set(SM_HOST_SOURCES
     src/sm_cpu_infra.c    # RtlGameInfo registration
     src/sm_post_mortem.c  # the "sm" crash-report section (framework hook)
     src/sm_spc_player.c   # SPC upload interception
-    ${SM_RENDERER_SOURCE} # read-only custom widescreen renderer
     src/sm_room_preview.c # independent connected-room scenery
     src/sm_room_runtime.c src/sm_rooms.c src/sm_seamless.c
     src/sm_room_collision.c src/sm_room_collision_host.c
@@ -483,4 +477,8 @@ string(SUBSTRING ${SM_SNAPSHOT_ID} 0 24 SM_SNAPSHOT_ID)
 set_property(SOURCE src/sm_rtl.c APPEND PROPERTY COMPILE_DEFINITIONS
     SM_SNAPSHOT_ID="sm2-${SM_SNAPSHOT_ID}")
 snesrecomp_add_game(SuperMetroidSNESRecomp TIER2
-    SOURCES ${SM_HOST_SOURCES})
+    SOURCES ${SM_HOST_SOURCES}
+    NATIVE_RENDERER src/sm_renderer_native.c
+    REFERENCE_RENDERER src/sm_renderer.c
+    RENDERER_DEFINE SM_NATIVE_RASTER
+    RENDERER_DEFINITION_SOURCES src/main.c)
