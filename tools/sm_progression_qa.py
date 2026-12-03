@@ -162,8 +162,7 @@ class Session:
             env.update(SNESRECOMP_TIER2_CAPTURE='1',
                        SNESRECOMP_TIER2_MANIFEST=str(self.output / 'tier2-profile.json'),
                        SNESRECOMP_TIER2_JOURNAL=str(self.output / 'tier2-profile.jsonl'))
-        if floor:
-            env['SNESRECOMP_EXECUTION_MODE'] = floor
+        # The execution path belongs to the supplied build.
         if interpreter_only:
             env['SNESRECOMP_LLE_BOUNCE'] = '0'
         if interpret_targets:

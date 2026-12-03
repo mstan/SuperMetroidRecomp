@@ -1,5 +1,6 @@
-cmake_minimum_required(VERSION 3.16)
-project(SuperMetroidSNESRecomp VERSION 0.4.14 LANGUAGES C CXX)
+cmake_minimum_required(VERSION 3.20)
+file(STRINGS VERSION SM_VERSION LIMIT_COUNT 1)
+project(SuperMetroidSNESRecomp VERSION ${SM_VERSION} LANGUAGES C CXX)
 
 # Cross-platform (macOS/Linux/MinGW) build for SuperMetroidSNESRecomp.
 #
@@ -15,25 +16,10 @@ option(SM_VIEW_ACTIVITY "Process enemies throughout the visible wider view" ON)
 add_compile_definitions(SM_VIEW_ACTIVITY=$<BOOL:${SM_VIEW_ACTIVITY}>)
 option(SM_RASTER_FULL_COPY "Use full-copy VRAM raster storage as the reference" OFF)
 # Use the host-native desktop profile on every supported build target.
-set(SM_RASTER_IMPL "NATIVE" CACHE STRING "Captured raster implementation (LLE or NATIVE)")
-set(SNESRECOMP_FRAME_IMPL "HLE" CACHE STRING "Desktop frame composition")
-set(SNESRECOMP_APU_TIME_IMPL "NATIVE" CACHE STRING "Audio time advancement")
-set(SNESRECOMP_CRC32_IMPL "SLICE8" CACHE STRING "IEEE CRC implementation")
-set(SNESRECOMP_DSP_MIX_IMPL "NATIVE" CACHE STRING "DSP voice mixing")
-set(SNESRECOMP_INTERP_READ_IMPL "FUSED" CACHE STRING "Interpreter ROM read decoding")
-set(SNESRECOMP_LEGACY_MODE7_IMPL "NATIVE" CACHE STRING "Legacy Mode 7 line rendering")
-set(SNESRECOMP_SA1_TIMER_IMPL "NATIVE" CACHE STRING "SA-1 timer advancement")
-set(SNESRECOMP_SUPERFX_IDLE_IMPL "NATIVE" CACHE STRING "Super FX halted clock advancement")
-set(SNESRECOMP_PPU_8BPP_IMPL "HLE" CACHE STRING "8bpp tiled renderer")
-set(SNESRECOMP_DSP1_IMPL "HLE" CACHE STRING "DSP-1 implementation")
-set_property(CACHE SM_RASTER_IMPL PROPERTY STRINGS LLE NATIVE)
-if(SM_RASTER_IMPL STREQUAL "NATIVE")
-    set(SM_RENDERER_SOURCE src/sm_renderer_native.c)
-    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS SM_NATIVE_RASTER=1)
-elseif(SM_RASTER_IMPL STREQUAL "LLE")
-    set(SM_RENDERER_SOURCE src/sm_renderer.c)
+if(SNESRECOMP_ENGINE_PATH STREQUAL "lle")
+    set(SM_RASTER_IMPL LLE)
 else()
-    message(FATAL_ERROR "SM_RASTER_IMPL must be LLE or NATIVE")
+    set(SM_RASTER_IMPL NATIVE)
 endif()
 option(SM_NATIVE_ROW_PLAN "Plan full-view native Mode-1 composition per row" OFF)
 option(SM_NATIVE_CENTER_REUSE "Reuse qualified native-center pixels for discrete presentations" OFF)
@@ -72,9 +58,8 @@ endif()
 
 # Gameplay and QoL features ship as packages for the engine's mod runtime
 # (snesrecomp docs/MOD_PACKAGES.md); widescreen and presentation FPS stay
-# built-in features (src/sm_mods.c) on the same Mods page.
-set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL "Shared mod package runtime" FORCE)
-include(${SNESRECOMP_ROOT}/runner/runner.cmake)
+# built-in features (src/presentation_settings.c) on the same Mods page.
+include(${SNESRECOMP_ROOT}/cmake/SnesGame.cmake)
 
 # Releases contain the complete native program. Missing generated code must
 # never silently substitute a first-run compiler wizard for a playable game.
@@ -164,8 +149,10 @@ include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
 
 if(BUILD_TESTING AND NOT ANDROID)
     add_executable(sm_video_test
-        tests/sm_video_test.c src/sm_video.c src/sm_mods.c
+        tests/sm_video_test.c src/sm_video.c src/presentation_settings.c
+        ${SNESRECOMP_ROOT}/runner/src/mod_provider_compose.c
         ${SNESRECOMP_ROOT}/runner/src/desktop/host_clock.c)
+    target_compile_definitions(sm_video_test PRIVATE RECOMP_LAUNCHER=1)
     target_include_directories(sm_video_test PRIVATE src ${RECOMP_UI_ROOT}/src
         ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
         ${SNESRECOMP_ROOT}/runner/src/desktop)
@@ -373,6 +360,11 @@ if(BUILD_TESTING AND NOT ANDROID)
             sm_renderer_fullcopy_test sm_render_capture sm_render_capture_native)
         target_sources(${sm_hd} PRIVATE ${SNESRECOMP_ROOT}/runner/src/snes/hd_jobs.c)
     endforeach()
+    foreach(sm_video_target sm_video_test sm_pause_options_test sm_render_capture sm_render_capture_native)
+        target_sources(${sm_video_target} PRIVATE
+            ${SNESRECOMP_ROOT}/runner/src/desktop/widescreen_mod.c
+            ${SNESRECOMP_ROOT}/runner/src/desktop/settings_mod.c)
+    endforeach()
     if(NOT WIN32)
         target_link_libraries(sm_video_test PRIVATE m)
         target_link_libraries(sm_pause_options_test PRIVATE m)
@@ -392,15 +384,6 @@ if(BUILD_TESTING AND NOT ANDROID)
     endforeach()
 endif()
 
-# SM_GEN_DIR is overridable so a build can be pointed at generated C emitted by
-# a DIFFERENT engine revision without disturbing this repo's src/gen. That is
-# what an engine A/B needs: same sources, same flags, two emits. SMK and F-Zero
-# already expose the same knob.
-set(SM_GEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/gen" CACHE PATH
-    "Directory containing the private generated Super Metroid C sources")
-# Added by snesrecomp_target_generated_code() below. Generation is a
-# developer/release step; missing output is a hard build error.
-
 # What this port actually owns.
 #
 # Everything that is not Super Metroid now comes from the framework through
@@ -412,16 +395,15 @@ set(SM_GEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/gen" CACHE PATH
 # fiber backend, the post-mortem's DB-tripwire and stack/dispatch dumps, the
 # GL presenter itself) were moved UP into snesrecomp rather than deleted.
 set(SM_HOST_SOURCES
-    ${SNESRECOMP_RUNNER_SOURCES}
     # game-specific runtime
+    src/gen_stubs.c
     src/main.c            # host shim: identity + this title's hooks
-    src/sm_startup.c      # session log, including launcher and early failures
+         # session log, including launcher and early failures
     src/sm_replay.c       # default bounded automatic diagnostic replay
     src/sm_rtl.c          # THE PORT: single-fiber frame model, NMI/IRQ, HDMA
     src/sm_cpu_infra.c    # RtlGameInfo registration
     src/sm_post_mortem.c  # the "sm" crash-report section (framework hook)
     src/sm_spc_player.c   # SPC upload interception
-    ${SM_RENDERER_SOURCE} # read-only custom widescreen renderer
     src/sm_room_preview.c # independent connected-room scenery
     src/sm_room_runtime.c src/sm_rooms.c src/sm_seamless.c
     src/sm_room_collision.c src/sm_room_collision_host.c
@@ -431,7 +413,7 @@ set(SM_HOST_SOURCES
     src/sm_activity.c src/sm_activity_host.c
     src/sm_pause_options.c # 3rd pause tab: the Game Options overlay
     src/sm_rom_glyphs.c    # M2 ROM glyph rasterizer (no asset extraction)
-    src/sm_mods.c         # built-in presentation mod provider
+    src/presentation_settings.c         # built-in presentation mod provider
     # Gameplay/QoL mod plugins, selected by mods/preloaded packages
     src/mods/sm_mod_support.c
     src/mods/sm_mod_overlay.c
@@ -468,176 +450,10 @@ set(SM_HOST_SOURCES
     src/mods/sm_map_plugin.c
 )
 
-if(ANDROID)
-    # SDLActivity loads "libmain.so" and calls its SDL_main.
-    add_library(SuperMetroidSNESRecomp SHARED ${SM_HOST_SOURCES})
-    set_target_properties(SuperMetroidSNESRecomp PROPERTIES OUTPUT_NAME main)
-else()
-    add_executable(SuperMetroidSNESRecomp ${SM_HOST_SOURCES})
-    if(WIN32)
-        set_target_properties(SuperMetroidSNESRecomp PROPERTIES WIN32_EXECUTABLE TRUE)
-    endif()
-endif()
-
-
-# NOT the repo root. The root holds VERSION, and on a case-insensitive
-# filesystem (Windows, and macOS by default) an -I of the root makes libc++'s
-# `#include <version>` resolve to that file instead of the standard header --
-# the compiler then reads "0.1.0" as C++ and the build dies inside <cmath>.
-# Nothing here includes anything root-relative; keep it off the search path.
-# snesrecomp_target_desktop_host() arms the framework's
-# snesrecomp_guard_header_shadowing(), which refuses to configure if any
-# include directory grows such a file again -- on Linux too, so it is caught
-# here rather than in Windows CI.
-target_include_directories(SuperMetroidSNESRecomp PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/recomp
-    ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
-)
-
-# Desktop SDL is selected through the shared framework helper. Android already
-# has the vendored SDL2 target from android/app/jni/CMakeLists.txt, so wire that
-# target directly instead of asking find_package() for a host installation.
-if(ANDROID)
-    target_link_libraries(SuperMetroidSNESRecomp PRIVATE SDL2::SDL2)
-    target_compile_definitions(SuperMetroidSNESRecomp PRIVATE
-        SNESRECOMP_SDL3=0
-        SDL_MAIN_HANDLED)
-else()
-    snesrecomp_target_sdl(SuperMetroidSNESRecomp)
-endif()
-
-# ── Shared host services, from the framework instead of a private fork ──────
-#
-# The desktop host itself: launcher flow, ROM resolution, config.ini +
-# [KeyMap] (which is what gives the in-game overlays their hotkeys), the
-# window and the SDL/GL presenters, audio, gamepads, the save-state browser
-# and rewind filmstrip, the pacing clock, crash handlers and the post-mortem
-# report (TIER2 adds the interpreter-gap manifest, which this port reads after
-# every run). src/main.c is the shim that names this title and supplies its
-# hooks. Before 2026-09 all of it was a 2,800-line private copy of the host in
-# src/main.c, ahead of the framework's in places and behind it in others.
-snesrecomp_target_desktop_host(SuperMetroidSNESRecomp TIER2)
-find_package(Git REQUIRED)
-execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE SM_REPLAY_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-file(GLOB SM_REPLAY_ID_INPUTS CONFIGURE_DEPENDS
-    src/*.c src/*.h src/*.inc src/mods/*.c src/mods/*.h recomp/*.cfg profiles/*.json)
-list(APPEND SM_REPLAY_ID_INPUTS ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
-    ${CMAKE_CURRENT_SOURCE_DIR}/framework_pins.txt ${CMAKE_CURRENT_SOURCE_DIR}/VERSION)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SM_REPLAY_ID_INPUTS})
-set(SM_REPLAY_SOURCE_ID "${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_RELEASE};${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_RELEASE};activity=${SM_VIEW_ACTIVITY};raster=${SM_RASTER_IMPL};row-plan=${SM_NATIVE_ROW_PLAN};center-reuse=${SM_NATIVE_CENTER_REUSE};apu-time=${SNESRECOMP_APU_TIME_IMPL};crc=${SNESRECOMP_CRC32_IMPL}")
-foreach(input IN LISTS SM_REPLAY_ID_INPUTS)
-    file(SHA256 ${input} input_hash)
-    string(APPEND SM_REPLAY_SOURCE_ID ";${input_hash}")
-endforeach()
-string(SHA256 SM_REPLAY_SOURCE_ID "${SM_REPLAY_SOURCE_ID}")
-string(SUBSTRING ${SM_REPLAY_SOURCE_ID} 0 16 SM_REPLAY_SOURCE_ID)
-string(APPEND SM_REPLAY_REVISION "-${SM_REPLAY_SOURCE_ID}")
-execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-    WORKING_DIRECTORY ${SNESRECOMP_ROOT}
-    OUTPUT_VARIABLE SM_REPLAY_ENGINE OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-set_property(SOURCE src/sm_replay.c APPEND PROPERTY COMPILE_DEFINITIONS
-    SM_REPLAY_REVISION="${SM_REPLAY_REVISION}" SM_REPLAY_ENGINE="${SM_REPLAY_ENGINE}"
-    SM_REPLAY_TARGET="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_C_COMPILER_ID}-${CMAKE_C_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}")
-string(SHA256 SM_SNAPSHOT_ID "${SM_REPLAY_SOURCE_ID};${SM_REPLAY_ENGINE};${CMAKE_SYSTEM_NAME};${CMAKE_SYSTEM_PROCESSOR};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};${CMAKE_BUILD_TYPE};${SNESRECOMP_ENABLE_TRACE}")
-string(SUBSTRING ${SM_SNAPSHOT_ID} 0 24 SM_SNAPSHOT_ID)
-set_property(SOURCE src/sm_rtl.c APPEND PROPERTY COMPILE_DEFINITIONS
-    SM_SNAPSHOT_ID="sm2-${SM_SNAPSHOT_ID}")
-# Every platform compiles and links the same generated program.
-snesrecomp_target_generated_code(SuperMetroidSNESRecomp ${SM_GEN_DIR})
-# gen_stubs.c holds this port's hand-written bodies for hle_func targets. They
-# are part of the recompiled code's surface -- they call into generated banks
-# and are called from them -- so they belong to the same build as src/gen and
-# not to a setup host, which has neither.
-target_sources(SuperMetroidSNESRecomp PRIVATE src/gen_stubs.c)
-# rom.cfg at the repo root (git-ignored, the ROM's absolute path) is staged
-# beside the executable when none is there yet, so a launch opens on it.
-snesrecomp_target_rom_cache(SuperMetroidSNESRecomp)
-# The tracked config.ini seeds the one beside the executable when none is
-# there yet; after that the file is the player's.
-snesrecomp_target_config_seed(SuperMetroidSNESRecomp)
-snesrecomp_target_mod_catalog(SuperMetroidSNESRecomp
-    "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded")
-
-# ROM identity. rom_identity.txt is the one place the digests live: this turns
-# it into snesrecomp_rom_identity.h for src/main.c, and tools/regen.sh,
-# scripts/package_release.sh and the release workflow read the same file.
-# Before this call the digests were written out THREE times — here in
-# rom_identity.txt, as a byte array plus a CRC literal in src/main.c, and
-# again in src/codegen_setup.c, whose comment claimed to be the single source
-# of truth. A revision bump is one edit now.
-snesrecomp_rom_identity(SuperMetroidSNESRecomp ${CMAKE_CURRENT_SOURCE_DIR}/rom_identity.txt)
-
-# Win32 Fiber API on ucontext (desktop) / pthreads (Android) — sm_rtl.c's
-# single-fiber frame model runs on it. The Android backend in the framework
-# copy came from this port.
-
-# Release version stamp: configure with -DSNESRECOMP_BUILD_VERSION=<ver>
-# (the CMake equivalent of the MSVC games' /p:SnesRecompBuildVersion); it
-# lands in the post-mortem report's "build" section via the
-# SNESRECOMP_BUILD_VERSION define. Local builds default to PROJECT_VERSION;
-# explicitly setting the cache entry empty keeps main.c's "dev" fallback.
-set(SNESRECOMP_BUILD_VERSION "${PROJECT_VERSION}" CACHE STRING
-    "Release version stamp baked into crash reports (empty = dev)")
-if(SNESRECOMP_BUILD_VERSION)
-    set_property(SOURCE src/main.c src/sm_replay.c APPEND PROPERTY COMPILE_DEFINITIONS
-        SNESRECOMP_BUILD_VERSION="${SNESRECOMP_BUILD_VERSION}")
-endif()
-
-target_compile_definitions(SuperMetroidSNESRecomp PRIVATE
-    SMW_DISABLE_LM=1
-    SYSTEM_VOLUME_MIXER_AVAILABLE=0   # Win32 WASAPI volume control excluded
-    SNESRECOMP_TRACE=$<BOOL:${SNESRECOMP_ENABLE_TRACE}>
-    SNESRECOMP_REVERSE_DEBUG=0        # raw WRAM stores; matches non-debug generated C
-)
-
-# The recompiled C is machine-generated; quiet its warnings and tolerate the
-# K&R-style implicit declarations clang/gcc reject by default.
-if(NOT MSVC)
-    target_compile_options(SuperMetroidSNESRecomp PRIVATE
-        -w -Wno-implicit-function-declaration)
-endif()
-
-if(ANDROID)
-    target_link_libraries(SuperMetroidSNESRecomp PRIVATE
-        ${SNESRECOMP_RUNNER_LIBRARIES}
-        android
-        log
-    )
-else()
-    target_link_libraries(SuperMetroidSNESRecomp PRIVATE
-        ${SNESRECOMP_RUNNER_LIBRARIES}
-    )
-endif()
-
-# The post-mortem's Win32 DbgHelp link (StackWalk64, SymFromAddr) and the GL
-# presenter's OpenGL::GL link both come with snesrecomp_target_desktop_host()
-# above, which knows it needs them.
-
-# Dear ImGui pre-boot launcher (GUI) from the shared recomp-ui repo. One call
-# wires sources/includes/RECOMP_LAUNCHER define/CXX/asset-staging (same SM
-# boxart; recomp-ui's default pad.tga is already the SNES pad).
-# CONSOLE is required by recomp-ui: it selects exactly one validated
-# assets/consoles/<id>/ manifest, so an SNES game cannot silently stage N64
-# cartridge or NES pad art next to the exe.
-recomp_target_launcher_ui(SuperMetroidSNESRecomp
-    CONSOLE snes
-    BOXART ${CMAKE_CURRENT_SOURCE_DIR}/recomp/launcher/boxart.tga)
-if(SNESRECOMP_ENABLE_NET)
-    snesrecomp_enable_recomp_net(SuperMetroidSNESRecomp)
-endif()
-
-# Omit the codegen host AND its include directory. The shared desktop host
-# detects that capability by header availability; the shipped launcher only
-# selects/verifies the player's ROM and starts the precompiled game.
-
-# GLSL shader presets (CRT/scanlines) for the OpenGL desktop backend. The
-# launcher's shader dropdown scans assets/shaders beside the executable for
-# *.glsl/*.glslp; src/main.c opts this game into that row.
-if(NOT ANDROID)
-    snesrecomp_target_stage_dir(SuperMetroidSNESRecomp
-        ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders
-        assets/shaders)
-endif()
+snesrecomp_add_game(SuperMetroidSNESRecomp TIER2
+    SOURCES ${SM_HOST_SOURCES}
+    IDENTITY_SOURCES src/sm_replay.c src/sm_rtl.c
+    NATIVE_RENDERER src/sm_renderer_native.c
+    REFERENCE_RENDERER src/sm_renderer.c
+    RENDERER_DEFINE SM_NATIVE_RASTER
+    RENDERER_DEFINITION_SOURCES src/main.c)

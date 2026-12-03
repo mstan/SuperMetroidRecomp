@@ -190,29 +190,21 @@ Host snapshots require matching runtime builds; use guest SRAM when upgrading.
 
 ## Building from source
 
-Prerequisites: a `snesrecomp` checkout at `./snesrecomp` (junction/symlink
-to the sibling repo, pinned in `framework_pins.txt`), a verified Super Metroid
-ROM at the repo root, SDL3 + OpenGL, and the mingw64 toolchain (cmake,
-gcc, ninja) on `PATH`. Regeneration also requires `rustup` and the native
-analyzer. `profiles/release.json` records the shared release generation recipe.
+Clone recursively and use the pinned engine's shared build command. Supply
+your original ROM; generated C and declarations stay in the build directory.
+Windows builds use MinGW GCC/G++, CMake and Ninja. Use one shared cache for
+your SNES titles.
 
 ```sh
-# 1. (once) clone the snesrev/sm decomp as the symbol/oracle reference
-#    (commit pinned in refs/snesrev-sm.pin), then ingest its symbols:
-git clone --depth 1 https://github.com/snesrev/sm.git refs/snesrev-sm
-python tools/ingest_sm_decomp.py   # funcs -> recomp/*.cfg; tables -> recomp/sm_decomp_symbols.json
-
-# 2. deterministic profile-scoped regeneration (no guest widescreen hooks). Strict mode
-#    independently regenerates and requires byte-identical output.
-./tools/regen.sh --strict-idempotent
-
-# 3. configure + build
-cmake -G Ninja -B build -S . -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=gcc
-cmake --build build -j 8
-
-# 4. run (supply your own ROM)
-./build/SuperMetroidSNESRecomp.exe "Super Metroid (Japan, USA) (En,Ja).sfc"
+python snesrecomp/tools/build_game.py --title . --rom "/path/to/original.sfc" \
+  --build-dir /path/to/build/game --cache /path/to/cache/snesrecomp
 ```
+
+The default quick profile is for local development. The engine's
+`tools/package_game.py` builds the optimized release profile, stages the
+declared runtime payload and checks the archive. It requires committed source
+and initialized, clean dependencies. See the
+[engine build guide](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/TITLE_BUILD.md).
 
 ## Scripted progression QA
 
@@ -222,7 +214,7 @@ enabled with muted output, journals controller inputs and memory writes, and
 captures screenshots, WRAM and state at each waypoint. The supplied ROM is
 verified and never modified. Python 3.10 or newer is required.
 
-Configure the build with `-DSNESRECOMP_ENABLE_TRACE=ON`, regenerate the C from
+Configure the build with the engine quick/Debug profile, regenerate the C from
 the current `recomp/` directives, then run, for example:
 
 ```sh

@@ -117,8 +117,8 @@ void SmHardwareReset(void) {
 }
 
 const char *SmSnapshotIdentity(void) {
-#ifdef SM_SNAPSHOT_ID
-  return SM_SNAPSHOT_ID;
+#ifdef SNESRECOMP_SNAPSHOT_ID
+  return "sm2-" SNESRECOMP_SNAPSHOT_ID;
 #else
   return "sm2-development";
 #endif

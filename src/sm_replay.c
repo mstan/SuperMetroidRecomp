@@ -16,6 +16,12 @@
 #include "snes/apu.h"
 #include <math.h>
 #include <stdio.h>
+#ifndef SNESRECOMP_GAME_BUILD_ID
+#define SNESRECOMP_GAME_BUILD_ID "dev"
+#endif
+#ifndef SNESRECOMP_ENGINE_PATH
+#define SNESRECOMP_ENGINE_PATH "hle"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #ifndef SNESRECOMP_BUILD_VERSION
@@ -43,14 +49,6 @@ static size_t room_capacity;
 static uint64_t cpu[23];
 
 static bool recording_enabled(void) { return g_sm_video.replay_recording; }
-
-/* Policy labels select registered replacements, not the SM scheduler. With
- * none registered, on/force/auto still execute the same faithful guest. */
-static const char *blocker(void) {
-  return snesrecomp_execution_publishes_floor(snesrecomp_execution_policy()) ||
-      snesrecomp_execution_optimization_count() == 0 ? NULL :
-      "requires faithful guest execution (optional HLE suspends capture)";
-}
 
 static unsigned policy(void) {
   return g_sm_video.enhanced | g_sm_video.fps_enabled<<1 | g_sm_video.hud_anchored<<2 |
@@ -141,11 +139,11 @@ void SmReplayViewport(SmViewport *view) {
 
 const SnesReplaySessionGame kSmReplaySession = {
   .tag = "sm", .env_prefix = "SM", .magic = "SMREPLAY", .format = 6,
-  .build = SNESRECOMP_BUILD_VERSION " " SM_REPLAY_REVISION " " SM_REPLAY_ENGINE " " SM_REPLAY_TARGET,
+  .build = SNESRECOMP_GAME_BUILD_ID,
   .fallback_folder = "SuperMetroidSNESRecomp",
-  .header_extra = "MODE lle\n",
+  .header_extra = "MODE " SNESRECOMP_ENGINE_PATH "\n",
   .snapshot_limit = 8 * 1024 * 1024,
-  .recording_enabled = recording_enabled, .blocker = blocker,
+  .recording_enabled = recording_enabled,
   .encode_settings = encode_settings, .apply_settings = apply_settings,
   .frame_parts = frame_parts,
   .frame_record_tag = 'R', .frame_record = rooms_record, .check_frame_record = check_rooms,

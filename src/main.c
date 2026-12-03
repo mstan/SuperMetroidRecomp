@@ -55,10 +55,9 @@
 #include "sm_pause_options.h"
 #include "sm_spc_player.h"
 #include "sm_replay.h"
-#include "sm_startup.h"
 #include "sm_activity.h"
 #if defined(RECOMP_LAUNCHER)
-#include "sm_mods.h"
+#include "presentation_settings.h"
 #include "mods/sm_mod_overlay.h"
 #endif
 
@@ -302,7 +301,7 @@ static const SnesHdFrame *SmHdFrame(void) {
 
 #if defined(RECOMP_LAUNCHER)
 static const struct RecompLauncherCModProvider *SmMods(void) {
-  return SmModsProvider(&g_sm_video, kSmVideoConfig);
+  return SmPresentationSettings(&g_sm_video, kSmVideoConfig);
 }
 #endif
 
@@ -427,6 +426,7 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .create_spc_player = &SmSpcPlayer_Create,
 #if defined(RECOMP_LAUNCHER)
   .mods_provider = &SmMods,
+  .widescreen_mod = &SmWidescreenDeclaration,
 #endif
   .after_config = &SmAfterConfig,
   .on_rom_loaded = &SmOnRomLoaded,
@@ -454,7 +454,6 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
 #undef main   /* desktop: keep plain main() even if SDL_main.h remapped it */
 #endif
 int main(int argc, char **argv) {
-  SmStartupLogging();
   fprintf(stderr, "SM renderer: native=%d row-plan=%d\n", SM_NATIVE_RASTER,
 #if defined(SM_NATIVE_ROW_PLAN) && SM_NATIVE_RASTER
           SM_NATIVE_ROW_PLAN
