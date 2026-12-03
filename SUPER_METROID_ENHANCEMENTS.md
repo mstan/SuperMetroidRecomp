@@ -497,7 +497,7 @@ Write files containing backslash escapes with an editor tool, not Bash heredocs.
 
 **Regenerate** after any cfg change:
 ```
-C:\Users\Matthew\.pyenv\pyenv-win\versions\3.10.9\python.exe tools\regen.py
+python snesrecomp/tools/regen_project.py --project-root . --rom /path/to/original.sfc --out-dir build/generated
 ```
 Add `--strict-idempotent` to check that output is byte-identical.
 

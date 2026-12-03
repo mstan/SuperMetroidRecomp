@@ -17,48 +17,20 @@ The per-game side of a static recompilation of Super Metroid (SNES) into native 
 
 ## Commands
 
-```sh
-# One-time: clone the snesrev/sm decomp (commit pinned in refs/snesrev-sm.pin)
-# and ingest its symbols into recomp/*.cfg + recomp/sm_decomp_symbols.json
-git clone --depth 1 https://github.com/snesrev/sm.git refs/snesrev-sm
-python tools/ingest_sm_decomp.py
+Use the engine build entry with the original ROM:
 
-# Regenerate src/gen/ (deterministic; needs the ROM at repo root).
-# --strict-idempotent regenerates twice and requires byte-identical output.
-# Native analyzer needs rustup;
-# SNESRECOMP_ANALYSIS_BACKEND=python selects the slower reference path.
-./tools/regen.sh --strict-idempotent
+    python snesrecomp/tools/build_game.py --title . --rom /path/to/original.sfc --build-dir build --cache ../snes-cache
 
-# Configure + build (SDL2 + OpenGL required; fails if src/gen/ is empty)
-cmake -G Ninja -B build -S . -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=gcc
-cmake --build build -j 8
-
-# Run (binary name has .exe even under MinGW paths; drop it on POSIX builds)
-./build/SuperMetroidSNESRecomp "Super Metroid (Japan, USA) (En,Ja).sfc"
-
-# Android (arm64 APK; needs Android SDK/NDK + JDK 17; see android/)
-bash android/fetch_sdl.sh    # one-time: pin SDL2 source + Java glue
-( cd android && ./gradlew assembleDebug )
-# Then push rom.sfc, rom.cfg (absolute ROM path), and a config.ini with
-# SkipLauncher=1 into /sdcard/Android/data/com.snesrecomp.supermetroid/files/
-```
-
-### Tests
-
-```sh
-ctest --test-dir build                       # all game-side tests
-ctest --test-dir build -R sm_widescreen      # single test by name regex
-python3 snesrecomp/tests/v2/run_tests.py     # framework (recompiler) suite
-```
-
-Game-side ctest targets: `sm_display_geometry`, `ppu_widescreen_windows`, `sm_widescreen_helpers` (plain C binaries in `tests/`), and `sm_widescreen_visual_smoke` (Python; skips with code 77 when artifacts are missing).
+The quick HLE profile is the development default. Generation and declarations
+stay in the build tree. Packaging uses snesrecomp/tools/package_game.py; see
+snesrecomp/docs/TITLE_BUILD.md for its optimized release profile and checks.
 
 ## Architecture
 
 ### Generation pipeline
 
 `recomp/bankXX.cfg` files carry the per-bank directives and correctness exclusions.
-`tools/regen.sh` delegates to `tools/regen.py`, which verifies the ROM and
+The engine build entry verifies the ROM and
 builds `profiles/release.json` using the pinned native analyzer. CFG declarations
 and the gameplay-harvested coverage listed in its `historical_profiles` seed AOT
 coverage; unproved code retains the portable ROM interpreter fallback. Refresh
@@ -66,7 +38,7 @@ the harvested coverage with `tools/sm_coverage_campaign.py` (headless; needs a
 `-DSNESRECOMP_ENABLE_TRACE=ON` build for the TCP debug server).
 All release platforms compile the same generated program. Setup hosts and the
 in-launcher Generate & rebuild wizard are retired. Generated C stays private
-and is never committed or publicly packaged. See `docs/precompiled-releases.md`.
+and is never committed or publicly packaged. See `snesrecomp/docs/TITLE_BUILD.md`.
 
 
 ### Interruptible frame scheduler (src/sm_rtl.c)
