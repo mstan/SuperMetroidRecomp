@@ -518,7 +518,8 @@ void SmDrawPpuFrame(void) {
                          g_snes->vIrqEnabled ? 1 : 0, g_snes->vTimer,
                          g_snes->hIrqEnabled ? 1 : 0, probe_armed);
 
-  SmRendererBeginHardwareRaster(g_ppu);
+  const bool capture = PpuPixelsRequested();
+  if (capture) SmRendererBeginHardwareRaster(g_ppu);
   for (int i = 0; i <= 224; i++) {
     /* HDMA runs during the H-blank preceding each visible scanline. The
      * raster IRQ then selects the register set used for that line (the
@@ -528,7 +529,7 @@ void SmDrawPpuFrame(void) {
     for (int ch = 0; ch < 8; ch++)
       SimpleHdma_DoLine(&hdma_chans[ch]);
     if (i == trigger) {
-      SmRendererHardwareVramChanged();
+      if (capture) SmRendererHardwareVramChanged();
       g_snes->inIrq = true;
       cpu_push_interrupt_frame(&g_cpu);
       I_IRQ(&g_cpu);
@@ -537,20 +538,20 @@ void SmDrawPpuFrame(void) {
         probe_len += snprintf(probe_now + probe_len, sizeof(probe_now) - probe_len,
                               "%d,", i);
     }
-    if (g_sm_video.enhanced || g_sm_video.fps_enabled)
+    if (capture && (g_sm_video.enhanced || g_sm_video.fps_enabled))
       SmRendererCaptureLine(g_ppu, i);
     if (probe) {
       if (i == 10) probe_mode_hud = g_ppu->bgmode;
       if (i == 100) probe_mode_room = g_ppu->bgmode;
       if (i < 225) probe_modes[i] = g_ppu->bgmode;
     }
-    if ((g_sm_video.enhanced || g_sm_video.fps_enabled) &&
+    if (capture && (g_sm_video.enhanced || g_sm_video.fps_enabled) &&
         SmRendererClaimNativeLine(g_ppu, (unsigned)i))
       ppu_runLineState(g_ppu, i);
     else
       ppu_runLine(g_ppu, i);
   }
-  SmRendererEndHardwareRaster();
+  if (capture) SmRendererEndHardwareRaster();
   if (probe) {
     /* The frame's whole raster shape in one line: which registers the HUD/room
      * split left behind, the HDMA mask the presentation pass armed from, and
