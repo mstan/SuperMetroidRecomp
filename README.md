@@ -185,7 +185,7 @@ of diagnostic recordings and current-build save states.
 Settings and saves live beside the executable. Keep that directory
 writable, and preserve your settings and `saves/` when updating. The detailed
 implementation and validation record is in `docs/custom-renderer.md`.
-The release procedure and profile are documented in `docs/precompiled-releases.md`.
+The release procedure and profile are documented in `snesrecomp/docs/TITLE_BUILD.md`.
 Host snapshots require matching runtime builds; use guest SRAM when upgrading.
 
 ## Building from source

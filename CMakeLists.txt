@@ -2,14 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 file(STRINGS VERSION SM_VERSION LIMIT_COUNT 1)
 project(SuperMetroidSNESRecomp VERSION ${SM_VERSION} LANGUAGES C CXX)
 
-# Cross-platform (macOS/Linux/MinGW) build for SuperMetroidSNESRecomp.
-#
-# Mirrors the shared framework source list (snesrecomp/runner/runner.cmake)
-# plus the Super Metroid-specific runtime in src/. Prerequisites:
-#   - a snesrecomp checkout at ./snesrecomp (junction/symlink to the sibling repo)
-#   - generated C in src/gen/ and recomp/funcs.h:
-#       ./tools/regen.sh --strict-idempotent
-#   - SDL2 + OpenGL
+# The shared engine entry owns the build; this project supplies SM hook bodies.
 
 set(CMAKE_C_STANDARD 11)
 option(SM_VIEW_ACTIVITY "Process enemies throughout the visible wider view" ON)
@@ -64,7 +57,7 @@ include(${SNESRECOMP_ROOT}/cmake/SnesGame.cmake)
 # Releases contain the complete native program. Missing generated code must
 # never silently substitute a first-run compiler wizard for a playable game.
 if(SNESRECOMP_SETUP_HOST)
-    message(FATAL_ERROR "Super Metroid requires precompiled generated code; setup-host builds are retired. Run tools/regen.sh with your ROM first.")
+    message(FATAL_ERROR "Super Metroid requires compiled game code. Use snesrecomp/tools/build_game.py with your original ROM.")
 endif()
 
 # The desktop host's headers (host_clock.h, ...) moved out of the runner's
@@ -125,8 +118,6 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_test(NAME ppu_widescreen_windows COMMAND ppu_window_test)
     add_test(NAME sm_door_audio_trace
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/door_audio_trace_test.py)
-    add_test(NAME sm_release_payload
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/release_payload_test.py)
     add_test(NAME sm_coverage_campaign
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/coverage_campaign_test.py)
     set_tests_properties(sm_coverage_campaign PROPERTIES
@@ -375,7 +366,7 @@ if(BUILD_TESTING AND NOT ANDROID)
     endif()
 endif()
 
-# Generated recompiler output (produced by tools/regen.sh; not committed).
+# Generated recompiler output lives in the shared build tree, outside Git.
 #
 if(BUILD_TESTING AND NOT ANDROID)
     foreach(target sm_renderer_test sm_renderer_native_test sm_row_plan_test

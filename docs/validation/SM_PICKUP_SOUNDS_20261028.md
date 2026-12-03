@@ -76,7 +76,7 @@ retained separately, not counted as passing evidence.
 
 ## Reproduction
 
-Regenerate with `tools/regen.py --out-dir <new-gen> --strict-idempotent`, using
+Regenerate with `snesrecomp/tools/regen_project.py --project-root . --out-dir <new-gen> --strict-idempotent`, using
 the pinned engine and `SNESRECOMP_EMIT_AOT_DENY_GATE=1`. Two generations were
 byte-identical. Build with `SNESRECOMP_ENABLE_TRACE=ON` for TCP QA.
 
