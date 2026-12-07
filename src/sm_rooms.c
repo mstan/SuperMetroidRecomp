@@ -54,6 +54,15 @@ const SmRoomScene *SmRoomsScene(void) { return publication; }
 void SmRoomsSetDoorEvent(SmRoomDoorEvent event) { door_event=event; }
 void SmRoomsSetEnemyReaction(SmRoomEnemyReaction reaction) { enemy_reaction=reaction; }
 typedef struct DoorContext { const uint8_t *ram; SmRoomRuntime *runtime; unsigned room,state; int x,y; } DoorContext;
+static bool arrival_hatch_overlaps_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy);
+static bool arrival_closure_deferred(const DoorContext *c,unsigned x,unsigned y) {
+  if (c->runtime || !transport_door || word(c->ram+0x78d)!=transport_door ||
+      (read_rom(NULL,0x830000u+transport_door) |
+       read_rom(NULL,0x830001u+transport_door)<<8)!=c->room) return false;
+  unsigned direction=read_rom(NULL,0x830003u+transport_door);
+  unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+  return x==cx && y==cy && arrival_hatch_overlaps_body(c->ram,direction,cx,cy);
+}
 static bool door_change(const DoorContext *c,unsigned x,unsigned y,unsigned orientation,bool closing) {
   if (c->runtime) return closing ? SmRoomRuntimeDoorClose(c->runtime,x,y,orientation) :
       SmRoomRuntimeDoorOpen(c->runtime,x,y,orientation);
@@ -118,7 +127,11 @@ static bool mirror_doors(uint8_t active[0x20000]) {
         if (target) {
           unsigned phase=SmDoorPhase(read_rom,NULL,target->ram,x,y);
           bool needs=closing ? phase!=SM_DOOR_SHUT && phase!=SM_DOOR_CLOSING : phase!=SM_DOOR_OPEN && phase!=SM_DOOR_OPENING;
-          if (needs && !door_change(target,x,y,orientation,closing)) return false;
+          /* The departing hatch can close while the body still straddles
+           * its paired entrance. Retain the link and its observed phases;
+           * finish_door_arrival restores the authored cap after clearance. */
+          bool deferred=closing && arrival_closure_deferred(target,x,y);
+          if (needs && !deferred && !door_change(target,x,y,orientation,closing)) return false;
         }
         current.phase_a=(uint8_t)SmDoorPhase(read_rom,NULL,a->ram,ax,ay);
         current.phase_b=(uint8_t)SmDoorPhase(read_rom,NULL,b->ram,bx,by);
