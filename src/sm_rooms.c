@@ -54,14 +54,14 @@ const SmRoomScene *SmRoomsScene(void) { return publication; }
 void SmRoomsSetDoorEvent(SmRoomDoorEvent event) { door_event=event; }
 void SmRoomsSetEnemyReaction(SmRoomEnemyReaction reaction) { enemy_reaction=reaction; }
 typedef struct DoorContext { const uint8_t *ram; SmRoomRuntime *runtime; unsigned room,state; int x,y; } DoorContext;
-static bool arrival_hatch_overlaps_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy);
+static bool arrival_hatch_pending_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy);
 static bool arrival_closure_deferred(const DoorContext *c,unsigned x,unsigned y) {
   if (c->runtime || !transport_door || word(c->ram+0x78d)!=transport_door ||
       (read_rom(NULL,0x830000u+transport_door) |
        read_rom(NULL,0x830001u+transport_door)<<8)!=c->room) return false;
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
   unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
-  return x==cx && y==cy && arrival_hatch_overlaps_body(c->ram,direction,cx,cy);
+  return x==cx && y==cy && arrival_hatch_pending_body(c->ram,direction,cx,cy);
 }
 static bool door_change(const DoorContext *c,unsigned x,unsigned y,unsigned orientation,bool closing) {
   if (c->runtime) return closing ? SmRoomRuntimeDoorClose(c->runtime,x,y,orientation) :
@@ -767,16 +767,17 @@ bool SmRoomsCrossing(const uint8_t active[0x20000],uint16_t *definition,SmRoomPl
   }
   return false;
 }
-static bool arrival_hatch_overlaps_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy) {
+static bool arrival_hatch_pending_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy) {
   int x=(int16_t)word(active+0xaf6),y=(int16_t)word(active+0xafa);
   int rx=(int)word(active+0xafe),ry=(int)word(active+0xb00);
-  /* A shoulder or foot can still overlap after the center changes rooms.
-   * Wait for the whole body, including either end of a horizontal cap. */
+  /* Ownership changes at the outer room plane, before the leading edge
+   * reaches an inset cap. Keep the approach as well as the overlap pending;
+   * only the trailing edge passing its inner frame completes arrival. */
   if ((direction&3)<2)
     return y+ry>(int)cy*16 && y-ry<((int)cy+4)*16 &&
-        x+rx>=((int)cx-1)*16 && x-rx<((int)cx+1)*16;
+        ((direction&3)==0 ? x-rx<((int)cx+1)*16 : x+rx>=((int)cx-1)*16);
   return x+rx>(int)cx*16 && x-rx<((int)cx+4)*16 &&
-      y+ry>=((int)cy-1)*16 && y-ry<((int)cy+1)*16;
+      ((direction&3)==2 ? y-ry<((int)cy+1)*16 : y+ry>=((int)cy-1)*16);
 }
 bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
   if (!seamless || word(active+0x79b)!=root || word(active+0x998)!=8 || word(active+0xa78)) return false;
@@ -793,7 +794,7 @@ bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
      * with Samus still below the inner frame (one block above the cap).
      * Finish once, then allow an
      * intentional fall back through the same open doorway. */
-    if (word(active+0x78d)==transport_door && arrival_hatch_overlaps_body(active,direction,cx,cy) &&
+    if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy) &&
         (phase==SM_DOOR_OPEN || phase==SM_DOOR_OPENING)) return true;
     /* Frame owns the deferred native closure and clears this phase after
      * the full body is inside. A query must not discard that work. */
@@ -827,7 +828,7 @@ static bool finish_door_arrival(uint8_t active[0x20000]) {
       read_rom(NULL,0x830001u+transport_door)<<8)!=root) return true;
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
   unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
-  if (word(active+0x78d)==transport_door && arrival_hatch_overlaps_body(active,direction,cx,cy)) return true;
+  if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return true;
   if (SmDoorHasArrivalCap(direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};
     if (!door_change(&c,cx,cy,(direction&3)^1,true)) return false;
