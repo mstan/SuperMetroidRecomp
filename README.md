@@ -51,12 +51,13 @@ leave it off when collecting a report. Untick Gameplay Diagnostics to stop recor
 `SM_REPLAY_RECORD=0` (off) or `=1` (on) overrides the saved choice for one launch.
 Ordinary game sessions retain normal audio and SRAM behavior.
 
-The release includes snesrecomp's shared `replay_diagnostic.py` for developers/support (Python 3.11+; `--check` needs 3.8+;
-only needed for this optional tool). Use the exact recording release and
-platform, plus your own matching ROM:
+Developers and support can use the matching engine source checkout's
+`tools/replay_diagnostic.py` (Python 3.11+; `--check` needs 3.8+).
+This optional tool is separate from the player package. Use the exact recording
+release and platform, plus your own matching ROM:
 
 ```sh
-python replay_diagnostic.py capture.replay --exe path/to/SuperMetroidSNESRecomp --rom path/to/sm.sfc --headless
+python snesrecomp/tools/replay_diagnostic.py capture.replay --exe path/to/SuperMetroidSNESRecomp --rom path/to/sm.sfc --headless
 ```
 
 Omit `--headless` to watch with the captured audio settings; `--mute` mutes a
