@@ -165,6 +165,25 @@ uint32 SmItemRoomMusicHook(CpuState *cpu, uint32 pc24) {
   return 0;
 }
 
+/* BCS after HasQueuedMusic in the native door loader. A non-freezing
+ * pickup queues silence after 360 frames, then the previous room track.
+ * That audible timer may continue while the player enters another room;
+ * it is not a pending music-data upload that must hold the doorway.
+ * Leave the queue and its remaining duration intact. The native fallthrough
+ * schedules the destination track behind it when that track changes. */
+uint32 SmItemDoorMusicHook(CpuState *cpu, uint32 pc24) {
+  if (!g_no_freeze || !cpu->_flag_C || RAM16(cpu, 0x63d) != 0 ||
+      RAM16(cpu, 0x63f) <= 8 || cpu->ram[0x64c] != 2) return 0;
+  unsigned read = RAM16(cpu, kMusicReadPos), write = RAM16(cpu, kMusicWritePos);
+  if ((read & ~14u) || (write & ~14u) || read == write ||
+      RAM16(cpu, 0x619 + read) != 0 || RAM16(cpu, 0x629 + read) != 360) return 0;
+  unsigned next=(read+2)&14;
+  unsigned track=RAM16(cpu,0x619+next);
+  if (next==write || !track || track>=0x80 || RAM16(cpu,0x629+next)!=8) return 0;
+  cpu->_flag_C=0;
+  return (pc24 & 0xff0000u) | 0xe66au;
+}
+
 /* JSL DisplayMessageBox in a collect instruction (no-freeze). */
 uint32 SmItemMessageHook(CpuState *cpu, uint32 pc24) {
   if (g_short_jingle && !g_mute_jingle)
@@ -210,6 +229,8 @@ static void SmItemPickupActivate(void) {
   if (g_mute_jingle)
     for (size_t i = 0; i < sizeof(kMajor) / sizeof(kMajor[0]); ++i)
       hooks[n++] = 0x840000u | kMajor[i].music_lda;
+  if (g_no_freeze)
+    hooks[n++] = 0x82E668;
   if (g_no_freeze)
     for (size_t i = 0; i < sizeof(kBoxCalls) / sizeof(kBoxCalls[0]); ++i)
       hooks[n++] = 0x840000u | kBoxCalls[i].jsl;

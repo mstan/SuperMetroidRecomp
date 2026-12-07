@@ -179,6 +179,9 @@ default = "half"
 value = "half"
 label = "Half"
 [[option.choice]]
+value = "quarter"
+label = "Quarter"
+[[option.choice]]
 value = "off"
 label = "Off"
 

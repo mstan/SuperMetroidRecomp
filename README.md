@@ -60,8 +60,9 @@ Session logs start automatically. Gameplay replay and diagnostic recording are
 enabled by default through Gameplay Diagnostics in Mods and respect your saved
 on/off choice. When a problem occurs, stop playing and quit normally if possible.
 Zip the session's
-`logs/sm-*.log` and **all matching `logs/sm-replay-*` files**: `.replay`,
-`.replay.sav`, `.replay.config.ini` and `.replay.mods.txt`. A `.replay` alone is
+`logs/session-*.log` and **all matching `logs/sm-replay-*` files**: `.replay`,
+`.replay.sav`, `.replay.config.ini`, `.replay.mods.txt` and `.replay.mods.toml`. Older
+releases name their text logs `sm-*.log`. A `.replay` alone is
 insufficient. Attach `last_run_report.json` and any `crash_report_*.json` or
 `crash_minidump_*.dmp` files too, before launching the game again. Include your
 release version, OS, what happened and roughly when. Keep your ROM out of the ZIP.
@@ -73,7 +74,8 @@ and macOS, session logs fall back to `$XDG_STATE_HOME/SuperMetroidSNESRecomp/log
 `/tmp/SuperMetroidSNESRecomp`. Replay fallback uses
 `$TEMP/SuperMetroidSNESRecomp/logs`, then `$TMPDIR/SuperMetroidSNESRecomp/logs`
 when TEMP is absent. `SM_REPLAY_DIR` selects an existing writable replay folder.
-Explicit shell output redirection is preserved. `logging.ini` beside the
+Steam and other launchers can capture console output; a local session log is
+also retained. Explicit shell output redirection is preserved. `logging.ini` beside the
 executable can request a console with `[Logging] Console=1`.
 
 Each session's rolling history keeps up to one hour of inputs and settings (360 segments),

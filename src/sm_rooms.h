@@ -46,7 +46,8 @@ int SmRoomsGrappleBlock(uint8_t active[0x20000],SmGrappleResult *result);
 bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]);
 bool SmRoomsCrossing(const uint8_t active[0x20000], uint16_t *definition, SmRoomPlacement *destination);
 bool SmRoomsHandoff(const uint8_t previous[0x20000], const uint16_t previous_vram[0x8000],
-    uint8_t active[0x20000],uint16_t vram[0x8000],const SmRoomPlacement *destination,unsigned direction,bool *redraw);
+    uint8_t active[0x20000],uint16_t vram[0x8000],const SmRoomPlacement *destination,unsigned direction,
+    bool defer_closure,bool *redraw);
 size_t SmRoomsStateBound(void);
 size_t SmRoomsSave(void *out, size_t capacity);
 bool SmRoomsValidate(const void *in, size_t size);

@@ -180,11 +180,9 @@ static const RecompRuntimeUiItem kItems[] = {
   { "aspect", kSection, "Aspect ratio", NULL,
     RECOMP_RUNTIME_UI_CHOICE, 0, SM_ASPECT_COUNT - 1, 1,
     g_aspect_choices, SM_ASPECT_COUNT, NULL },
-  { "connected_rooms", kSection, "Rooms (experimental)", NULL,
+  { "connected_rooms", kSection, "Continuous Rooms", "Off keeps the original door transitions.",
     RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
   { "neighboring_logic", kSection, "Neighbor room gameplay", "Applies when a room loads.",
-    RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
-  { "seamless", kSection, "Continuous transitions", NULL,
     RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
   { "door_fade", kSection, "Doorway fade", NULL,
     RECOMP_RUNTIME_UI_CHOICE, 0, SM_DOOR_PRESENT_COUNT - 1, 1,
@@ -231,7 +229,6 @@ static bool *BoolField(const RecompRuntimeUiItem *item) {
   if (!strcmp(item->key, "fps")) return &g_sm_video.fps_enabled;
   if (!strcmp(item->key, "connected_rooms")) return &g_sm_video.connected_rooms;
   if (!strcmp(item->key, "neighboring_logic")) return &g_sm_video.neighboring_logic;
-  if (!strcmp(item->key, "seamless")) return &g_sm_video.seamless;
   return NULL;
 }
 
@@ -304,7 +301,7 @@ static int IsEnabled(void *ctx, const RecompRuntimeUiItem *item) {
   if (!strcmp(item->key, "hud")) return g_sm_video.enhanced;
   if (!strcmp(item->key, "connected_rooms"))
     return SmActivityGeometryMutable();
-  if (!strcmp(item->key, "neighboring_logic") || !strcmp(item->key, "seamless"))
+  if (!strcmp(item->key, "neighboring_logic"))
     return g_sm_video.connected_rooms && SmActivityGeometryMutable();
   if (!strcmp(item->key, "door_fade"))
     return g_sm_video.connected_rooms && g_sm_video.seamless;

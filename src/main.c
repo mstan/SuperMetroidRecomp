@@ -108,6 +108,13 @@ bool SmDisplay_GetPlayer(SmPlayerView *player) {
 }
 
 static void SmAfterConfig(void) {
+  fprintf(stderr, "SM renderer: native=%d row-plan=%d\n", SM_NATIVE_RASTER,
+#if defined(SM_NATIVE_ROW_PLAN) && SM_NATIVE_RASTER
+          SM_NATIVE_ROW_PLAN
+#else
+          0
+#endif
+  );
   if (!SmVideoLoad(&g_sm_video, kSmVideoConfig))
     fprintf(stderr, "[video] Invalid settings in %s; valid entries retained.\n", kSmVideoConfig);
   SmRendererReset();
@@ -454,12 +461,5 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
 #undef main   /* desktop: keep plain main() even if SDL_main.h remapped it */
 #endif
 int main(int argc, char **argv) {
-  fprintf(stderr, "SM renderer: native=%d row-plan=%d\n", SM_NATIVE_RASTER,
-#if defined(SM_NATIVE_ROW_PLAN) && SM_NATIVE_RASTER
-          SM_NATIVE_ROW_PLAN
-#else
-          0
-#endif
-  );
   return snesrecomp_desktop_main(&kSuperMetroidHost, argc, argv);
 }

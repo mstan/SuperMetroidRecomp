@@ -8,12 +8,13 @@
 #include <string.h>
 
 #define PACKAGE "super-metroid.combat"
-static unsigned incoming=8,outgoing=8,enemy_health=8,boss_health=8,beam_speed=8,missile_speed=8;
+enum { kFactorOne=16 };
+static unsigned incoming=16,outgoing=16,enemy_health=16,boss_health=16,beam_speed=16,missile_speed=16;
 static unsigned W(const CpuState *cpu,unsigned a) { return cpu->ram[a]|cpu->ram[a+1]<<8; }
 static void SetW(CpuState *cpu,unsigned a,unsigned v) { cpu->ram[a]=(uint8_t)v;cpu->ram[a+1]=(uint8_t)(v>>8); }
 static unsigned Scale(unsigned value,unsigned factor,unsigned limit) {
-  if (!value || factor==8) return value;
-  unsigned scaled=(value*factor+7)/8;
+  if (!value || factor==kFactorOne) return value;
+  unsigned scaled=(value*factor+kFactorOne-1)/kFactorOne;
   return scaled>limit ? limit : scaled;
 }
 static void SetA(CpuState *cpu,unsigned value) {
@@ -22,9 +23,9 @@ static void SetA(CpuState *cpu,unsigned value) {
 }
 static unsigned Factor(const char *feature,const char *option,unsigned fallback) {
   SmModValue v;const char *s=SmModOption(&v,PACKAGE,feature,option,"1");
-  static const char *const names[]={"0.5","1","1.125","1.25","1.5","2","3"};
-  static const unsigned factors[]={4,8,9,10,12,16,24};
-  for (unsigned i=0;i<7;++i) if (!strcmp(s,names[i])) return factors[i];
+  static const char *const names[]={"0.5","0.625","0.75","0.875","1","1.0625","1.125","1.1875","1.25","1.375","1.5","1.75","2","2.5","3"};
+  static const unsigned factors[]={8,10,12,14,16,17,18,19,20,22,24,28,32,40,48};
+  for (unsigned i=0;i<sizeof(factors)/sizeof(*factors);++i) if (!strcmp(s,names[i])) return factors[i];
   return fallback;
 }
 uint32 SmIncomingDamageHook(CpuState *cpu,uint32 pc) {
@@ -36,7 +37,7 @@ uint32 SmIncomingDamageHook(CpuState *cpu,uint32 pc) {
   } else {
     /* After native suit reduction, before the full 16.16 environment debit. */
     uint64_t amount=((uint64_t)W(cpu,0xa50)<<16)|W(cpu,0xa4e);
-    amount=(amount*incoming)/8;
+    amount=(amount*incoming)/kFactorOne;
     if (amount>0x7fffffff) amount=0x7fffffff;
     SetW(cpu,0xa50,(unsigned)(amount>>16));SetW(cpu,0xa4e,(unsigned)amount);
   }
@@ -77,7 +78,7 @@ uint32 SmEnemyHealthHook(CpuState *cpu,uint32 pc) {
 uint32 SmProjectileSpeedHook(CpuState *cpu,uint32 pc) {
   (void)pc;
   if (cpu->m_flag || cpu->X>=20 || (cpu->X&1)) return 0;
-  unsigned type=W(cpu,0xc18+cpu->X),kind=type&0xf00,factor=8;
+  unsigned type=W(cpu,0xc18+cpu->X),kind=type&0xf00,factor=kFactorOne;
   if (!kind && (type&255)<0x20) factor=beam_speed;
   else if (kind==0x100 || kind==0x200) factor=missile_speed;
   int speed=(int16_t)cpu->A;unsigned magnitude=speed<0 ? (unsigned)-speed : (unsigned)speed;
@@ -108,22 +109,22 @@ void SmDifficultyResidentInstruction(Interp816 *c,uint8_t ram[0x20000]) {
   c->n=cpu._flag_N!=0;c->z=cpu._flag_Z!=0;c->v=cpu._flag_V!=0;c->c=cpu._flag_C!=0;
 }
 static void DamageActivate(void) {
-  incoming=Factor("damage-multipliers","incoming",8);outgoing=Factor("damage-multipliers","outgoing",8);
+  incoming=Factor("damage-multipliers","incoming",kFactorOne);outgoing=Factor("damage-multipliers","outgoing",kFactorOne);
   static const uint32_t pcs[]={0x91df6b,0x90ea1a,0x93803f,0x938086,0x9380b5,0x938148,0x938185,0x9381b9,0xa0a54c,0xa0a62b};
   SmModArmHooks("damage-multipliers",pcs,sizeof(pcs)/sizeof(*pcs));
 }
 static void HealthActivate(void) {
-  enemy_health=Factor("health-multipliers","enemies",8);boss_health=Factor("health-multipliers","bosses",8);
+  enemy_health=Factor("health-multipliers","enemies",kFactorOne);boss_health=Factor("health-multipliers","bosses",kFactorOne);
   static const uint32_t pcs[]={0xa08b93,0xa093d1,0xa98d6d,0xa9bfb6};
   SmModArmHooks("health-multipliers",pcs,sizeof(pcs)/sizeof(*pcs));
 }
 static void SpeedActivate(void) {
-  beam_speed=Factor("projectile-speed","beams",8);missile_speed=Factor("projectile-speed","missiles",8);
+  beam_speed=Factor("projectile-speed","beams",kFactorOne);missile_speed=Factor("projectile-speed","missiles",kFactorOne);
   static const uint32_t pcs[]={0x94a248,0x94a2d7,0x94a35f,0x94a3f1,0x94a483,0x94a4ed};
   SmModArmHooks("projectile-speed",pcs,sizeof(pcs)/sizeof(*pcs));
 }
 static void Reset(void) {
-  incoming=outgoing=enemy_health=boss_health=beam_speed=missile_speed=8;
+  incoming=outgoing=enemy_health=boss_health=beam_speed=missile_speed=kFactorOne;
 }
 SNES_MOD_CONSTRUCTOR(sm_register_difficulty) {
   snes_mod_register_reset_callback(Reset);
