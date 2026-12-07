@@ -10,14 +10,16 @@ native passability, weapon requirements and progression locks.
 Neighboring room logic defaults On. Off suppresses neighboring gameplay actors
 while retaining scenery, environmental animation and door interaction. Bosses,
 encounter locks and progression helpers start through actual room entry.
-Continuous traversal is the default. Native transitions retain their scrolling
-and body animation while complete room images remain available to presentation.
+Continuous traversal belongs to Continuous Rooms. Widescreen without Continuous
+Rooms retains the original door scrolling, fade and body animation.
 
 Continuous Rooms is a separate launcher mod, disabled on fresh installs. It
 works at 4:3 as well as wider aspects. Leave it Off for current-room widescreen
 with original room gameplay and door transitions. The native pause Options tab
 also offers its master switch. Aspect ratio and the saved neighboring-logic
-and transition choices remain intact. Netplay fixes this choice to the host's initial profile
+choices remain intact. A saved Native transition selection becomes Continuous
+Rooms Off, preserving the original transition behavior without a second switch.
+Netplay fixes this choice to the host's initial profile
 for the match, and replay format 5 records live changes.
 
 The independent master is saved as `ContinuousRoomsEnabled`. Legacy

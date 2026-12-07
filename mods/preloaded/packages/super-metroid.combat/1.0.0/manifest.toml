@@ -206,14 +206,38 @@ default = "1.5"
 value = "0.5"
 label = "0.5x"
 [[option.choice]]
+value = "0.625"
+label = "0.625x"
+[[option.choice]]
+value = "0.75"
+label = "0.75x"
+[[option.choice]]
+value = "0.875"
+label = "0.875x"
+[[option.choice]]
 value = "1"
 label = "1x"
+[[option.choice]]
+value = "1.125"
+label = "1.125x"
+[[option.choice]]
+value = "1.25"
+label = "1.25x"
+[[option.choice]]
+value = "1.375"
+label = "1.375x"
 [[option.choice]]
 value = "1.5"
 label = "1.5x"
 [[option.choice]]
+value = "1.75"
+label = "1.75x"
+[[option.choice]]
 value = "2"
 label = "2x"
+[[option.choice]]
+value = "2.5"
+label = "2.5x"
 [[option.choice]]
 value = "3"
 label = "3x"
@@ -228,14 +252,38 @@ default = "1"
 value = "0.5"
 label = "0.5x"
 [[option.choice]]
+value = "0.625"
+label = "0.625x"
+[[option.choice]]
+value = "0.75"
+label = "0.75x"
+[[option.choice]]
+value = "0.875"
+label = "0.875x"
+[[option.choice]]
 value = "1"
 label = "1x"
+[[option.choice]]
+value = "1.125"
+label = "1.125x"
+[[option.choice]]
+value = "1.25"
+label = "1.25x"
+[[option.choice]]
+value = "1.375"
+label = "1.375x"
 [[option.choice]]
 value = "1.5"
 label = "1.5x"
 [[option.choice]]
+value = "1.75"
+label = "1.75x"
+[[option.choice]]
 value = "2"
 label = "2x"
+[[option.choice]]
+value = "2.5"
+label = "2.5x"
 [[option.choice]]
 value = "3"
 label = "3x"
@@ -261,11 +309,32 @@ default = "1.5"
 value = "0.5"
 label = "0.5x"
 [[option.choice]]
+value = "0.625"
+label = "0.625x"
+[[option.choice]]
+value = "0.75"
+label = "0.75x"
+[[option.choice]]
+value = "0.875"
+label = "0.875x"
+[[option.choice]]
 value = "1"
 label = "1x"
 [[option.choice]]
+value = "1.125"
+label = "1.125x"
+[[option.choice]]
+value = "1.25"
+label = "1.25x"
+[[option.choice]]
+value = "1.375"
+label = "1.375x"
+[[option.choice]]
 value = "1.5"
 label = "1.5x"
+[[option.choice]]
+value = "1.75"
+label = "1.75x"
 [[option.choice]]
 value = "2"
 label = "2x"
@@ -280,11 +349,32 @@ default = "1.5"
 value = "0.5"
 label = "0.5x"
 [[option.choice]]
+value = "0.625"
+label = "0.625x"
+[[option.choice]]
+value = "0.75"
+label = "0.75x"
+[[option.choice]]
+value = "0.875"
+label = "0.875x"
+[[option.choice]]
 value = "1"
 label = "1x"
 [[option.choice]]
+value = "1.125"
+label = "1.125x"
+[[option.choice]]
+value = "1.25"
+label = "1.25x"
+[[option.choice]]
+value = "1.375"
+label = "1.375x"
+[[option.choice]]
 value = "1.5"
 label = "1.5x"
+[[option.choice]]
+value = "1.75"
+label = "1.75x"
 [[option.choice]]
 value = "2"
 label = "2x"
@@ -310,8 +400,14 @@ default = "1.125"
 value = "1"
 label = "1x"
 [[option.choice]]
+value = "1.0625"
+label = "1.0625x"
+[[option.choice]]
 value = "1.125"
 label = "1.125x"
+[[option.choice]]
+value = "1.1875"
+label = "1.1875x"
 [[option.choice]]
 value = "1.25"
 label = "1.25x"
@@ -326,8 +422,14 @@ default = "1.125"
 value = "1"
 label = "1x"
 [[option.choice]]
+value = "1.0625"
+label = "1.0625x"
+[[option.choice]]
 value = "1.125"
 label = "1.125x"
+[[option.choice]]
+value = "1.1875"
+label = "1.1875x"
 [[option.choice]]
 value = "1.25"
 label = "1.25x"

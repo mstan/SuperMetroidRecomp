@@ -152,6 +152,11 @@ bool SmVideoLoad(SmVideoSettings *s, const char *path) {
   /* The old master only took effect with Widescreen enabled. Preserve that
    * effective choice once, then save the independent setting under its own key. */
   if (!continuous_present) s->connected_rooms = s->enhanced && legacy_connected;
+  /* Original transitions now belong to the normal Widescreen path. Map an
+   * explicitly saved Native choice to that mode, preserving its behavior,
+   * and let the single Continuous Rooms switch select continuous travel. */
+  if (!s->seamless) s->connected_rooms=false;
+  s->seamless=true;
   return valid;
 }
 

@@ -9,7 +9,8 @@
  *     ($86:846B, 36 x 2 words) so enemy projectiles drawn on the background
  *     move with it.
  * Both tables hold 0..3 px. Hooks supply mod-owned offsets: "half" uses
- * ceil(v / 2) (3 -> 2, 2 -> 1, 1 -> 1); "off" uses zero and also raises the
+ * ceil(v / 2) (3 -> 2, 2 -> 1, 1 -> 1); "quarter" rounds v / 4 (3 -> 1,
+ * 2 -> 1, 1 -> 0); "off" uses zero. Quarter and Off also raise the
  * CMP #$0012 at $A0:8705 to #$7FFF, so strong quakes (type >= $12) no longer
  * jitter every enemy sprite 1 px through SetAllEnemiesToShakeFor2Frames
  * (`mod_operand` in recomp/bank20.cfg). Timers and types are untouched, so
@@ -47,6 +48,7 @@ static const uint8_t kEprojShakesStock[72] = {
 };
 
 static bool g_off;
+static unsigned g_divisor=2;
 static uint16_t Word(const CpuState *cpu, unsigned a) {
   return (uint16_t)(cpu->ram[a] | cpu->ram[a + 1] << 8);
 }
@@ -55,7 +57,10 @@ static void SetWord(CpuState *cpu, unsigned a, uint16_t value) {
   cpu->ram[a + 1] = (uint8_t)(value >> 8);
 }
 static int Offset(unsigned stock, bool negative) {
-  int value = g_off ? 0 : (int)((stock + 1) / 2);
+  /* Round the native integer-pixel amplitude. Half retains its established
+   * rounding; Quarter can remove a one-pixel tremor as well as reduce the
+   * larger offsets, instead of rounding every nonzero offset back to one. */
+  int value = g_off ? 0 : (int)((stock + g_divisor/2) / g_divisor);
   return negative ? -value : value;
 }
 
@@ -95,9 +100,12 @@ static void SmScreenShakeActivate(void) {
   SmModValue level_value;
   const char *level = SmModOption(&level_value, PACKAGE, FEATURE, "shake", "half");
   g_off = !strcmp(level, "off");
+  g_divisor = !strcmp(level, "quarter") ? 4 : 2;
   static const uint32_t hooks[] = {0xA086A5, 0x86843C};
   size_t armed = SmModArmHooks("screen-shake", hooks, 2);
-  bool threshold = !g_off || snes_mod_operand_set(0xA08705, 0x7FFF);
+  /* Strong quakes also give every enemy an indivisible one-pixel jitter.
+   * That amplitude rounds to zero at Quarter, just like the table offsets. */
+  bool threshold = (!g_off && g_divisor!=4) || snes_mod_operand_set(0xA08705, 0x7FFF);
   fprintf(stderr, "[mods] screen shake %s: %zu/2 hooks, threshold %s\n",
           level, armed, threshold ? "ok" : "FAILED");
 }

@@ -109,8 +109,11 @@ class Rom:
 class Session:
     def __init__(self, exe, rom, output, port=0, floor=None, wide=False, interpreter_only=False, interpret_targets=(), seed_sram=None, capture_profile=True, features=None, hud_anchored=True, env_overrides=None, shared_resources=None, neighboring_logic=None, seamless=None, aspect='16:9', presentation_fps=0, paced=False, connected_rooms=None, window_size=None):
         cache = Path(exe).resolve().parent / 'CMakeCache.txt'
-        if cache.exists() and 'SNESRECOMP_ENABLE_TRACE:BOOL=OFF' in cache.read_text().splitlines():
-            raise ValueError('TCP QA requires a build configured with -DSNESRECOMP_ENABLE_TRACE=ON')
+        if cache.exists():
+            settings=cache.read_text().splitlines()
+            if ('SNESRECOMP_ENABLE_TRACE:BOOL=OFF' in settings and
+                    'SNESRECOMP_GAMEPLAY_CONTROL:BOOL=ON' not in settings):
+                raise ValueError('TCP QA needs shared gameplay controls or a developer diagnostics build')
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', port))
             port = reservation.getsockname()[1]
@@ -189,7 +192,7 @@ class Session:
                 self.close()
                 raise RuntimeError(f'Game exited {self.process.returncode}; see {self.output}')
             try:
-                self.sock = DebugClient(port, timeout=1)
+                self.sock = GameplayClient(port, timeout=1)
                 self.sock._ensure_connected()
                 break
             except OSError:
@@ -197,13 +200,18 @@ class Session:
         # A slow response is not a guest fault or permission to terminate it.
         self.sock.timeout = None
         self.sock._sock.settimeout(None)
+        self.sock.begin_frame_steps()
         self.command('frame')
 
     def command(self, command):
         if command.startswith('loadstate '):
             self.allow_rebase = True
-        self.journal.write(json.dumps(dict(command=command)) + '\n')
-        self.journal.flush()
+        # Frame-publication polling carries no input or memory mutation.
+        # Keep the journal about the actual setup/captures instead of writing
+        # a repeated poll stream when a managed build/run has a small CPU cap.
+        if command != 'frame':
+            self.journal.write(json.dumps(dict(command=command)) + '\n')
+            self.journal.flush()
         response = self.sock.query(command, retry=False)
         if 'error' in response or response.get('ok') is False:
             raise RuntimeError(f'{command}: {response}')
@@ -243,6 +251,7 @@ class Session:
             # that one-frame handoff for a guest stall.
             expected = result['frame_before'] + count
             while not self.allow_rebase and result['frame_after'] < expected:
+                time.sleep(.02)
                 result['frame_after'] = self.command('frame')['frame']
             if not self.allow_rebase and result['frame_after'] != expected:
                 raise RuntimeError(f'Simulation stopped advancing: {result}')

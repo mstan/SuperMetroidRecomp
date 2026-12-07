@@ -21,7 +21,7 @@ static unsigned count, root;
 static bool logic, seamless, pending_entry;
 static bool instant_door_collision;
 void SmRoomsSetInstantDoorCollision(bool enabled) { instant_door_collision=enabled; }
-static unsigned upward_door;
+static unsigned transport_door;
 static int camera_dx,camera_dy;
 static bool rebased;
 enum { MAX_LINKS=1024 };
@@ -41,7 +41,7 @@ void SmRoomsReset(void) {
   for (unsigned i=0; i<count; ++i) SmRoomRuntimeDestroy(residents[i].runtime);
   memset(residents,0,sizeof(residents)); count=root=0;
   memset(&active_world,0,sizeof(active_world));
-  pending_entry=false; upward_door=0;
+  pending_entry=false; transport_door=0;
   camera_dx=camera_dy=0; rebased=false;
   memset(links,0,sizeof(links)); link_count=0;
   free(publication); publication=NULL;
@@ -54,6 +54,15 @@ const SmRoomScene *SmRoomsScene(void) { return publication; }
 void SmRoomsSetDoorEvent(SmRoomDoorEvent event) { door_event=event; }
 void SmRoomsSetEnemyReaction(SmRoomEnemyReaction reaction) { enemy_reaction=reaction; }
 typedef struct DoorContext { const uint8_t *ram; SmRoomRuntime *runtime; unsigned room,state; int x,y; } DoorContext;
+static bool arrival_hatch_pending_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy);
+static bool arrival_closure_deferred(const DoorContext *c,unsigned x,unsigned y) {
+  if (c->runtime || !transport_door || word(c->ram+0x78d)!=transport_door ||
+      (read_rom(NULL,0x830000u+transport_door) |
+       read_rom(NULL,0x830001u+transport_door)<<8)!=c->room) return false;
+  unsigned direction=read_rom(NULL,0x830003u+transport_door);
+  unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+  return x==cx && y==cy && arrival_hatch_pending_body(c->ram,direction,cx,cy);
+}
 static bool door_change(const DoorContext *c,unsigned x,unsigned y,unsigned orientation,bool closing) {
   if (c->runtime) return closing ? SmRoomRuntimeDoorClose(c->runtime,x,y,orientation) :
       SmRoomRuntimeDoorOpen(c->runtime,x,y,orientation);
@@ -118,7 +127,11 @@ static bool mirror_doors(uint8_t active[0x20000]) {
         if (target) {
           unsigned phase=SmDoorPhase(read_rom,NULL,target->ram,x,y);
           bool needs=closing ? phase!=SM_DOOR_SHUT && phase!=SM_DOOR_CLOSING : phase!=SM_DOOR_OPEN && phase!=SM_DOOR_OPENING;
-          if (needs && !door_change(target,x,y,orientation,closing)) return false;
+          /* The departing hatch can close while the body still straddles
+           * its paired entrance. Retain the link and its observed phases;
+           * finish_door_arrival restores the authored cap after clearance. */
+          bool deferred=closing && arrival_closure_deferred(target,x,y);
+          if (needs && !deferred && !door_change(target,x,y,orientation,closing)) return false;
         }
         current.phase_a=(uint8_t)SmDoorPhase(read_rom,NULL,a->ram,ax,ay);
         current.phase_b=(uint8_t)SmDoorPhase(read_rom,NULL,b->ram,bx,by);
@@ -754,21 +767,34 @@ bool SmRoomsCrossing(const uint8_t active[0x20000],uint16_t *definition,SmRoomPl
   }
   return false;
 }
+static bool arrival_hatch_pending_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy) {
+  int x=(int16_t)word(active+0xaf6),y=(int16_t)word(active+0xafa);
+  int rx=(int)word(active+0xafe),ry=(int)word(active+0xb00);
+  /* Ownership changes at the outer room plane, before the leading edge
+   * reaches an inset cap. Keep the approach as well as the overlap pending;
+   * only the trailing edge passing its inner frame completes arrival. */
+  if ((direction&3)<2)
+    return y+ry>(int)cy*16 && y-ry<((int)cy+4)*16 &&
+        ((direction&3)==0 ? x-rx<((int)cx+1)*16 : x+rx>=((int)cx-1)*16);
+  return x+rx>(int)cx*16 && x-rx<((int)cx+4)*16 &&
+      ((direction&3)==2 ? y-ry<((int)cy+1)*16 : y+ry>=((int)cy-1)*16);
+}
 bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
   if (!seamless || word(active+0x79b)!=root || word(active+0x998)!=8 || word(active+0xa78)) return false;
   int x=(int16_t)word(active+0xaf6),y=(int16_t)word(active+0xafa);
   int rx=(int)word(active+0xafe),ry=(int)word(active+0xb00);
-  if (upward_door && (read_rom(NULL,0x830000u+upward_door) |
-      read_rom(NULL,0x830001u+upward_door)<<8)==root) {
-    unsigned cx=read_rom(NULL,0x830004u+upward_door),cy=read_rom(NULL,0x830005u+upward_door);
+  if (transport_door && (read_rom(NULL,0x830000u+transport_door) |
+      read_rom(NULL,0x830001u+transport_door)<<8)==root) {
+    unsigned direction=read_rom(NULL,0x830003u+transport_door);
+    if ((direction&3)!=3) return false;
+    unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
     unsigned phase=SmDoorPhase(read_rom,NULL,active,cx,cy);
     /* The native loader carries the whole body through the arriving cap.
      * Changing room ownership at its outer plane must not end that motion
      * with Samus still below the inner frame (one block above the cap).
      * Finish once, then allow an
      * intentional fall back through the same open doorway. */
-    if (word(active+0x78d)==upward_door && x-rx>=(int)cx*16 && x+rx<((int)cx+4)*16 &&
-        cy && y+ry>=((int)cy-1)*16 && y<((int)cy+3)*16 &&
+    if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy) &&
         (phase==SM_DOOR_OPEN || phase==SM_DOOR_OPENING)) return true;
     /* Frame owns the deferred native closure and clears this phase after
      * the full body is inside. A query must not discard that work. */
@@ -778,7 +804,7 @@ bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
   for (unsigned i=0; i<n; ++i) {
     const SmWorldDoor *d=&doors[i]; SmRoomPlacement p;
     int plane=d->block_y*16;
-    if ((d->direction&3)!=3 || (!upward_door && word(active+0xb36)!=1) || y<plane || y-ry>plane ||
+    if ((d->direction&3)!=3 || (!transport_door && word(active+0xb36)!=1) || y<plane || y-ry>plane ||
         x-rx<d->block_x*16 || x+rx>=(d->block_x+4)*16 ||
         !active_door(active,d) || !planar_portal(d,&p)) continue;
     unsigned phase=SmRoomsDoorPhase(d->definition);
@@ -790,27 +816,24 @@ bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
     int by=d->block_y-1;
     if (SmRoomsCollisionBlock(active,(x-rx)/16,by)==0 &&
         SmRoomsCollisionBlock(active,(x+rx-1)/16,by)==0) {
-      upward_door=d->definition;
+      transport_door=d->definition;
       return true;
     }
   }
-  upward_door=0;
+  transport_door=0;
   return false;
 }
-static bool finish_upward_arrival(uint8_t active[0x20000]) {
-  if (!upward_door || (read_rom(NULL,0x830000u+upward_door) |
-      read_rom(NULL,0x830001u+upward_door)<<8)!=root) return true;
-  unsigned direction=read_rom(NULL,0x830003u+upward_door);
-  unsigned cx=read_rom(NULL,0x830004u+upward_door),cy=read_rom(NULL,0x830005u+upward_door);
-  int x=(int16_t)word(active+0xaf6),y=(int16_t)word(active+0xafa);
-  int rx=(int)word(active+0xafe),ry=(int)word(active+0xb00);
-  if (word(active+0x78d)==upward_door && x-rx>=(int)cx*16 && x+rx<((int)cx+4)*16 &&
-      cy && y+ry>=((int)cy-1)*16 && y<((int)cy+3)*16) return true;
+static bool finish_door_arrival(uint8_t active[0x20000]) {
+  if (!transport_door || (read_rom(NULL,0x830000u+transport_door) |
+      read_rom(NULL,0x830001u+transport_door)<<8)!=root) return true;
+  unsigned direction=read_rom(NULL,0x830003u+transport_door);
+  unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+  if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return true;
   if (SmDoorHasArrivalCap(direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};
     if (!door_change(&c,cx,cy,(direction&3)^1,true)) return false;
   }
-  upward_door=0;
+  transport_door=0;
   return true;
 }
 static void follow_doorway(const uint8_t *active,unsigned extra) {
@@ -833,7 +856,7 @@ static void follow_doorway(const uint8_t *active,unsigned extra) {
   }
 }
 bool SmRoomsHandoff(const uint8_t previous[0x20000],const uint16_t previous_vram[0x8000],
-    uint8_t active[0x20000],uint16_t vram[0x8000],const SmRoomPlacement *p,unsigned direction,bool *redraw) {
+    uint8_t active[0x20000],uint16_t vram[0x8000],const SmRoomPlacement *p,unsigned direction,bool defer_closure,bool *redraw) {
   if (redraw) *redraw=false;
   unsigned old_room=word(previous+0x79b),old_state=word(previous+0x7bb);
   const SmWorldRoom *room=SmRoomPreviewRoom((uint16_t)old_room);
@@ -887,8 +910,8 @@ bool SmRoomsHandoff(const uint8_t previous[0x20000],const uint16_t previous_vram
   camera_dx+=(int16_t)word(previous+0x911)-p->x-(int16_t)word(active+0x911);
   camera_dy+=(int16_t)word(previous+0x915)-p->y-(int16_t)word(active+0x915);
   rebased=true;
-  upward_door=direction==3 && (int16_t)word(previous+0xafa)<p->bottom &&
-      word(previous+0xb36)==1 ? p->incoming : 0;
+  transport_door=defer_closure || (direction==3 && (int16_t)word(previous+0xafa)<p->bottom &&
+      word(previous+0xb36)==1) ? p->incoming : 0;
   return true;
 }
 static void update_connections(const uint8_t *active) {
@@ -929,7 +952,7 @@ static bool publish(void) {
 }
 bool SmRoomsNativeFrame(const uint8_t active[0x20000],const uint16_t vram[0x8000],bool enabled) {
   unsigned state=word(active+0x998);
-  if (!enabled || state<9 || state>13) { free(native_root);native_root=NULL;return true; }
+  if (!enabled || state<9 || state>11) { free(native_root);native_root=NULL;return true; }
   if (native_root || word(active+0x79b)!=root) return true;
   SmRoomPlacement destination;
   if (!SmRoomsDoor((uint16_t)word(active+0x78d),&destination)) return true;
@@ -947,13 +970,16 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
                     bool requested_logic, bool requested_seamless) {
   if (!enabled || !rom || rom_bytes!=0x300000) { SmRoomsReset(); return true; }
   unsigned game_state=word(active+0x998);
-  if (game_state>=9 && game_state<=13) { pending_entry=true; upward_door=0; }
-  if (!requested_seamless) upward_door=0;
+  /* Pausing begins at state 12. It retains this room, its resident actors
+   * and the connected camera; treating that fade as a door load discards
+   * their presentation state when gameplay resumes. */
+  if (game_state>=9 && game_state<=11) { pending_entry=true; transport_door=0; }
+  if (!requested_seamless) transport_door=0;
   if (game_state!=8) return native_root ? publish() : true;
   unsigned current=word(active+0x79b);
   bool continuous_context=current==root || rebased;
   if ((current!=root || pending_entry) && !rebased) {
-    upward_door=0;
+    transport_door=0;
     camera_dx=camera_dy=0;memset(&active_world,0,sizeof(active_world));
   }
   if (current!=root || pending_entry) { root=current;logic=requested_logic;seamless=requested_seamless; }
@@ -1069,14 +1095,14 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
     }
     SmRoomRuntimeDoorBits(runtime,active);
   }
-  if (!finish_upward_arrival(active)) return false;
+  if (!finish_door_arrival(active)) return false;
   update_connections(active);return ok && publish();
 }
 
 typedef struct RoomsState {
   uint32_t magic,version,count,root,logic,seamless,unit,pending_entry;
   int32_t camera_dx,camera_dy;
-  uint32_t links,upward_door;
+  uint32_t links,transport_door;
 } RoomsState;
 size_t SmRoomsStateBound(void) {
   return sizeof(RoomsState)+SM_ROOM_RESIDENTS*(sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities))+sizeof(links)+sizeof(WorldEntities)+sizeof(SmRoomImage);
@@ -1086,7 +1112,7 @@ size_t SmRoomsSave(void *out, size_t capacity) {
   size_t bytes=sizeof(RoomsState)+count*unit+link_count*sizeof(DoorLink)+sizeof(WorldEntities)+(native_root ? sizeof(SmRoomImage) : 0);
   if (!out || capacity<bytes) return 0;
   /* pending_entry bit1 owns the optional immutable native-transition root. */
-  RoomsState h={0x534d5257,7,count,root,logic,seamless,(uint32_t)unit,(pending_entry ? 1u : 0u)|(native_root ? 2u : 0u),camera_dx,camera_dy,link_count,upward_door};
+  RoomsState h={0x534d5257,8,count,root,logic,seamless,(uint32_t)unit,(pending_entry ? 1u : 0u)|(native_root ? 2u : 0u),camera_dx,camera_dy,link_count,transport_door};
   memcpy(out,&h,sizeof(h)); uint8_t *p=(uint8_t *)out+sizeof(h);
   for (unsigned i=0; i<count; ++i,p+=unit) {
     memcpy(p,&residents[i].placement,sizeof(SmRoomPlacement));
@@ -1113,17 +1139,18 @@ bool SmRoomsValidate(const void *in, size_t size) {
   RoomsState h;
   if (!in || size<sizeof(h)) return false;
   memcpy(&h,in,sizeof(h));
-  if (h.magic!=0x534d5257 || h.version!=7 || h.count>SM_ROOM_RESIDENTS || h.root>65535 || h.links>MAX_LINKS ||
+  if (h.magic!=0x534d5257 || h.version!=8 || h.count>SM_ROOM_RESIDENTS || h.root>65535 || h.links>MAX_LINKS ||
       h.camera_dx < -4096 || h.camera_dx>4096 || h.camera_dy < -4096 || h.camera_dy>4096 ||
       h.logic>1 || h.seamless>1 || h.pending_entry>3 || h.unit!=sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities) ||
       size!=sizeof(h)+(size_t)h.count*h.unit+h.links*sizeof(DoorLink)+sizeof(WorldEntities)+((h.pending_entry&2) ? sizeof(SmRoomImage) : 0)) return false;
-  if (h.upward_door) {
-    if (h.upward_door<0x88fc || h.upward_door>=0xacf0 || !h.seamless ||
-        (read_rom(NULL,0x830003u+h.upward_door)&3)!=3) return false;
-    bool belongs=(read_rom(NULL,0x830000u+h.upward_door) |
-        read_rom(NULL,0x830001u+h.upward_door)<<8)==h.root;
+  if (h.transport_door) {
+    if (h.transport_door<0x88fc || h.transport_door>=0xacf0 || !h.seamless ||
+        ((read_rom(NULL,0x830003u+h.transport_door)&3)!=3 &&
+         !SmDoorHasArrivalCap(read_rom(NULL,0x830003u+h.transport_door)))) return false;
+    bool belongs=(read_rom(NULL,0x830000u+h.transport_door) |
+        read_rom(NULL,0x830001u+h.transport_door)<<8)==h.root;
     unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)h.root,&n);
-    for (unsigned i=0;i<n;++i) if (doors[i].definition==h.upward_door) belongs=true;
+    for (unsigned i=0;i<n;++i) if (doors[i].definition==h.transport_door) belongs=true;
     if (!belongs) return false;
   }
   const uint8_t *p=(const uint8_t *)in+sizeof(h);
@@ -1181,7 +1208,7 @@ bool SmRoomsLoad(const void *in, size_t size) {
   }
   SmRoomsReset();native_root=next_native; memcpy(residents,next,sizeof(next)); count=h.count; root=h.root;
   logic=h.logic!=0; seamless=h.seamless!=0;
-  pending_entry=(h.pending_entry&1)!=0; upward_door=h.upward_door;
+  pending_entry=(h.pending_entry&1)!=0; transport_door=h.transport_door;
   camera_dx=h.camera_dx; camera_dy=h.camera_dy;
   link_count=h.links; memcpy(links,p,link_count*sizeof(DoorLink));
   memcpy(&active_world,p+link_count*sizeof(DoorLink),sizeof(active_world));

@@ -325,6 +325,11 @@ static bool room_state(unsigned state) {
 static bool gameplay_actor_state(unsigned state) {
   return room_state(state) && state != 34 && state != 37;
 }
+static bool foreground_room_visible(const uint8_t *ram) {
+  unsigned state=read16(ram,0x998),phase=read16(ram,0x99c);
+  return state==8 || state==12 || state==18 || state==9 || state==10 ||
+      (state==11 && (phase<=0xe2db || phase>=0xe6a2));
+}
 bool SmRendererPowerBombWidths(const uint8_t profile[160], unsigned radius,
                               int16_t widths[192]) {
   if (!profile || !widths || radius > 255) return false;
@@ -1103,7 +1108,13 @@ static SmBackgroundLine background_line(const SnesRenderRegisters *p, const uint
    * second door in the opposite margin; retain hardware tilemap addressing
    * until the destination scroll setup has run. */
   bool layout_ready = read16(room, 0x998) != 11 || read16(room, 0x99c) != 0xe38e;
-  if (layout_ready && b.size == 8 && (layer == 0 || (layer == 1 && !(room[0x91b] & 1)))) {
+  /* Scrolling skies stream their own BG2 rows and publish a different
+   * horizontal origin on each HDMA band. The decompressed layer map is not
+   * that canvas. Extend the captured tilemap/registers across the same row
+   * so the clouds cannot split at the original view's edges. */
+  unsigned room_code=read16(room,0x7df);
+  bool sky=room_code==0xc116 || room_code==0xc11b || room_code==0xc120;
+  if (layout_ready && b.size == 8 && (layer == 0 || (layer == 1 && !sky && !(room[0x91b] & 1)))) {
     /* Native scroll includes ring-buffer offsets. Recover the raster delta
      * relative to the live camera, then sample decompressed world data. */
     int camera_x = (int16_t)read16(room, layer ? 0x917 : 0x911);
@@ -2301,6 +2312,21 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
 
 static uint16_t private_vram[SM_ROOM_RESIDENTS+1][0x8000], private_palettes[SM_ROOM_RESIDENTS+1][256];
 static uint16_t foreground_fill[SM_ROOM_RESIDENTS+1][0x3200],foreground_distance[SM_ROOM_RESIDENTS+1][0x3200];
+static uint8_t foreground_horizontal[SM_ROOM_RESIDENTS+1][0x3200];
+/* Natural walls meet the room's dark backdrop. Ship and station interiors
+ * continue their horizontal structural bands, but never grow a floor,
+ * stair, door trim or ceiling fragment vertically across unused space. */
+typedef enum SmForegroundStyle { SM_FOREGROUND_MATTE, SM_FOREGROUND_SHIP,
+    SM_FOREGROUND_SAVE, SM_FOREGROUND_TECH } SmForegroundStyle;
+static SmForegroundStyle foreground_styles[SM_ROOM_RESIDENTS+1];
+static SmForegroundStyle foreground_style(const uint8_t *ram) {
+  const uint8_t *state=rom_bytes(0x8f,read16(ram,0x7bb)+3,1);
+  unsigned tileset=state ? *state : 0;
+  if (tileset==25) return SM_FOREGROUND_SAVE;
+  if (read16(ram,0x79f)==3 || tileset==4 || tileset==5) return SM_FOREGROUND_SHIP;
+  if (read16(ram,0x79f)==6 || tileset>=20) return SM_FOREGROUND_TECH;
+  return SM_FOREGROUND_MATTE;
+}
 static bool foreground_padding(const uint8_t *ram,unsigned block) {
   /* Stock rooms also use other solid IDs for the very same padding art:
    * 9AD9's $8081 and $83FF both contain four $2323 tiles. Derive those aliases
@@ -2311,6 +2337,8 @@ static void foreground_map(const uint8_t *ram,unsigned owner) {
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
   memset(foreground_fill[owner],0,sizeof(foreground_fill[owner]));
   memset(foreground_distance[owner],255,sizeof(foreground_distance[owner]));
+  memset(foreground_horizontal[owner],0,sizeof(foreground_horizontal[owner]));
+  foreground_styles[owner]=foreground_style(ram);
   if (!w || !h || (uint64_t)w*h>0x3200) return;
   /* Four bounded sweeps extend only the cartridge's solid filler art.
    * Actual air, secrets, items and changed blocks retain their native art. */
@@ -2323,6 +2351,7 @@ static void foreground_map(const uint8_t *ram,unsigned owner) {
       ++distance;
       if (block && distance<foreground_distance[owner][index]) {
         foreground_fill[owner][index]=(uint16_t)block;foreground_distance[owner][index]=(uint16_t)distance;
+        foreground_horizontal[owner][index]=dir<2;
       }
     }
   }
@@ -2334,7 +2363,7 @@ static void prepare_foreground(const SmSourceFrame *f,const SmRoomScene *rooms) 
   if (rooms)
     for (unsigned i=0;i<rooms->count;++i) foreground_map(rooms->rooms[i].ram,i);
 }
-static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsigned *block,unsigned *distance) {
+static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsigned *block,unsigned *distance,bool *texture) {
   int w=(int)read16(ram,0x7a5),h=(int)read16(ram,0x7a7);
   if (!w || !h || (uint64_t)w*h>0x3200) return false;
   int bx=x<0 ? -((-x+15)/16) : x/16,by=y<0 ? -((-y+15)/16) : y/16;
@@ -2343,7 +2372,9 @@ static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsig
   if (!extra && !foreground_padding(ram,tile)) return false;
   if (foreground_padding(ram,tile)) {
     *block=foreground_fill[owner][index];*distance=foreground_distance[owner][index]+extra;
-  } else { *block=(tile>>12)==8 ? tile : 0;*distance=extra; }
+    *texture=foreground_horizontal[owner][index]!=0;
+  } else { *block=(tile>>12)==8 ? tile : 0;*distance=extra;*texture=true; }
+  *texture=*texture && foreground_styles[owner]!=SM_FOREGROUND_MATTE && by>=0 && by<h;
   return *block!=0;
 }
 static uint32_t object_colour(const SnesRenderRegisters *p,const uint16_t *background_palette,
@@ -2503,15 +2534,17 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
     const SmBackgroundLine *root_backgrounds, const uint16_t *objects,const uint8_t *owners,
     const uint8_t brightness[32],uint32_t *row,
     const SmRoomScene *rooms,const SmWideWindow *wide,const SnesRenderRegisters *live_haze) {
-  unsigned state=read16(root_ram,0x998),phase=read16(root_ram,0x99c);
+  bool visible=foreground_room_visible(root_ram);
   /* Elevators enter the native loader before its palette fade starts. The
    * departing layout and graphics still own these frames, including their
    * continued side walls. Stop only when the loader replaces those resources. */
-  bool departing=state==9 || state==10 || (state==11 && phase<=0xe2db);
+  /* Native pause fades still display the live room. Its outer foreground
+   * follows the same palette fade until the menu replaces the scanout, and
+   * again after unpause restores the room graphics under forced blank. */
   if (y<32) return;
   if (rooms) {
-    if (!rooms->native && state!=8 && !departing) return;
-  } else if (!view.extra || state!=8 || !root_registers || (root_registers->bgmode&7)!=1) {
+    if (!rooms->native && !visible) return;
+  } else if (!view.extra || !visible || !root_registers || (root_registers->bgmode&7)!=1) {
     return;
   }
   unsigned count=rooms ? rooms->count : 0;
@@ -2542,14 +2575,17 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
     }
     if (authored) continue;
     unsigned block=0,distance=~0u,owner=SM_ROOM_RESIDENTS,candidate,cost;int lx=wx,ly=wy;
+    bool texture=false,candidate_texture;
     if ((required==~0u || required==SM_ROOM_RESIDENTS) &&
-        foreground_block(root_ram,SM_ROOM_RESIDENTS,wx,wy,&candidate,&cost)) { block=candidate;distance=cost; }
+        foreground_block(root_ram,SM_ROOM_RESIDENTS,wx,wy,&candidate,&cost,&candidate_texture)) {
+      block=candidate;distance=cost;texture=candidate_texture;
+    }
     for (unsigned i=0;i<count;++i) {
       if (required!=~0u && required!=i) continue;
       const SmRoomPlacement *p=&rooms->rooms[i].placement;
       if (wx<p->left || wx>=p->right || wy<p->top || wy>=p->bottom) continue;
-      if (foreground_block(rooms->rooms[i].ram,i,wx-p->x,wy-p->y,&candidate,&cost) && cost<distance) {
-        block=candidate;distance=cost;owner=i;lx=wx-p->x;ly=wy-p->y;
+      if (foreground_block(rooms->rooms[i].ram,i,wx-p->x,wy-p->y,&candidate,&cost,&candidate_texture) && cost<distance) {
+        block=candidate;distance=cost;owner=i;lx=wx-p->x;ly=wy-p->y;texture=candidate_texture;
       }
     }
     if (!block) continue;
@@ -2567,7 +2603,12 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
     unsigned base=owner==SM_ROOM_RESIDENTS && root_registers ? (p.bgTileAdr&15)*4096 : (r[0x5d]&15)*4096;
     unsigned pixel=tile_pixel(vram,base+(tile&1023)*16,(int)tx,(int)ty,4);
     uint16_t backgrounds[3]={0},screens[2]={0x500,0x500};
-    if (pixel) backgrounds[0]=(uint16_t)(((tile&0x2000 ? 12 : 8)<<12)|(((tile>>10)&7)*16+pixel));
+    if (!texture) {
+      /* Palette entry zero is the native room backdrop, including its fade.
+       * Give this deliberate matte solid foreground ownership so transparent
+       * decorative texels cannot reveal unrelated scenery behind the wall. */
+      backgrounds[0]=0xc000;pixel=1;
+    } else if (pixel) backgrounds[0]=(uint16_t)(((tile&0x2000 ? 12 : 8)<<12)|(((tile>>10)&7)*16+pixel));
     /* A continued foreground solid still belongs under the active room's
      * other raster layers, including the moving liquid subscreen. */
     if (owner==SM_ROOM_RESIDENTS && root_backgrounds) {
@@ -2768,7 +2809,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     for (unsigned j=0; j<0x8000; ++j) private_vram[i][j]=(uint16_t)read16(rooms->rooms[i].vram,2*j);
     for (unsigned j=0; j<256; ++j) private_palettes[i][j]=(uint16_t)read16(rooms->rooms[i].ram,0xc000+2*j);
   }
-  if (rooms || (state==8 && viewport.extra)) prepare_foreground(f,rooms);
+  if (rooms || (foreground_room_visible(f->ram) && viewport.extra)) prepare_foreground(f,rooms);
   if (rooms && rooms->native) {
 #if SM_NATIVE_RASTER
     if (!materialize_stock(f)) return false;
