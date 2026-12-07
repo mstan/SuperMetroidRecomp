@@ -2,6 +2,7 @@
 #include "sm_rooms.h"
 #include "sm_door.h"
 #include "sm_activity.h"
+#include "mods/sm_item_pickup_plugin.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
 #include "snes/interp816.h"
@@ -262,7 +263,8 @@ bool SmSeamlessDoor(uint32_t *inputs) {
        entry_call(&b,0x82e8eb,2) && (boss || open_entrance(&b,definition)))) && entry_call(&b,0x82e97c,3) &&
        entry_call(&b,0x80a2f9,2) && entry_call(&b,0x80a33a,2) &&
        entry_call(&b,0x80a37b,2) && entry_call(&b,0x80a176,3) &&
-       entry_call(&b,0x88d865,3) && entry_call(&b,0x82e071,3) && entry_call(&b,0x82e0d5,3);
+       entry_call(&b,0x88d865,3) && (SmItemPlanDoorMusic(g_ram) ||
+       (entry_call(&b,0x82e071,3) && entry_call(&b,0x82e0d5,3)));
   }
   if (ok) {
     bool redraw=false;

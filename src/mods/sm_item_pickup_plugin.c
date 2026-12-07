@@ -49,6 +49,7 @@
 #include "mod_hook.h"
 #include "mod_runtime.h"
 #include "sm_mod_support.h"
+#include "sm_item_pickup_plugin.h"
 #include "snes/snes.h"
 
 #define PACKAGE "super-metroid.pacing"
@@ -165,21 +166,66 @@ uint32 SmItemRoomMusicHook(CpuState *cpu, uint32 pc24) {
   return 0;
 }
 
-/* BCS after HasQueuedMusic in the native door loader. A non-freezing
- * pickup queues silence after 360 frames, then the previous room track.
- * That audible timer may continue while the player enters another room;
- * it is not a pending music-data upload that must hold the doorway.
- * Leave the queue and its remaining duration intact. The native fallthrough
- * schedules the destination track behind it when that track changes. */
-uint32 SmItemDoorMusicHook(CpuState *cpu, uint32 pc24) {
-  if (!g_no_freeze || !cpu->_flag_C || RAM16(cpu, 0x63d) != 0 ||
-      RAM16(cpu, 0x63f) <= 8 || cpu->ram[0x64c] != 2) return 0;
-  unsigned read = RAM16(cpu, kMusicReadPos), write = RAM16(cpu, kMusicWritePos);
+static unsigned MusicWord(const uint8_t *ram, unsigned at) { return ram[at] | ram[at+1]<<8; }
+static void MusicSet(uint8_t *ram, unsigned at, unsigned value) {
+  ram[at]=(uint8_t)value;ram[at+1]=(uint8_t)(value>>8);
+}
+static bool DelayedFanfareReturn(const uint8_t *ram) {
+  unsigned state=MusicWord(ram,kGameState);
+  if (!g_no_freeze || state<9 || state>11 || MusicWord(ram,0x63d) ||
+      MusicWord(ram,0x63f)<=8 || ram[0x64c]!=2) return false;
+  unsigned read=MusicWord(ram,kMusicReadPos),write=MusicWord(ram,kMusicWritePos);
   if ((read & ~14u) || (write & ~14u) || read == write ||
-      RAM16(cpu, 0x619 + read) != 0 || RAM16(cpu, 0x629 + read) != 360) return 0;
+      MusicWord(ram,0x619+read) || MusicWord(ram,0x629+read)!=360) return false;
+  return true;
+}
+bool SmItemPlanDoorMusic(uint8_t ram[0x20000]) {
+  if (!DelayedFanfareReturn(ram)) return false;
+  unsigned read=MusicWord(ram,kMusicReadPos),write=MusicWord(ram,kMusicWritePos);
+  unsigned data=MusicWord(ram,0x7f3),track=0,delay=8;
+  /* Zero-valued room fields inherit the last requested room music, which
+   * may still be behind the fanfare. A later bank replaces earlier tracks. */
+  for (unsigned p=(read+2)&14;p!=write;p=(p+2)&14) {
+    unsigned entry=MusicWord(ram,0x619+p),wait=MusicWord(ram,0x629+p);
+    if (!wait) continue;
+    if (wait!=6 && wait!=8) return false; /* preserve other scripted cues */
+    if (entry&0x8000) { data=entry&255;track=0; }
+    else if (entry<0x80) { track=entry;delay=wait; }
+    else return false;
+  }
+  unsigned room_data=MusicWord(ram,0x7cb),room_track=MusicWord(ram,0x7c9);
+  if (room_data>255 || room_track>=0x80) return false;
+  if (room_data) {
+    if (data!=room_data && !room_track) track=0;
+    data=room_data;
+  }
+  if (room_track) { track=room_track;delay=6; }
+  /* The native ring has eight slots and treats read==write as empty. Keep
+   * the active silence/return marker and its live timer; replace obsolete
+   * future room changes with at most one bank and one track. */
+  for (unsigned p=0;p<16;p+=2) if (p!=read) {
+    MusicSet(ram,0x619+p,0);MusicSet(ram,0x629+p,0);
+  }
   unsigned next=(read+2)&14;
-  unsigned track=RAM16(cpu,0x619+next);
-  if (next==write || !track || track>=0x80 || RAM16(cpu,0x629+next)!=8) return 0;
+  if (data!=MusicWord(ram,0x7f3)) {
+    MusicSet(ram,0x619+next,0xff00|data);MusicSet(ram,0x629+next,8);next=(next+2)&14;
+  }
+  if (track) {
+    MusicSet(ram,0x619+next,track);MusicSet(ram,0x629+next,delay);next=(next+2)&14;
+  }
+  MusicSet(ram,kMusicWritePos,next);
+  return true;
+}
+uint32 SmItemLoadRoomMusicHook(CpuState *cpu, uint32 pc24) {
+  return SmItemPlanDoorMusic(cpu->ram) ? (pc24&0xff0000u)|0xe09au : 0;
+}
+uint32 SmItemLoadRoomTrackHook(CpuState *cpu, uint32 pc24) {
+  return SmItemPlanDoorMusic(cpu->ram) ? (pc24&0xff0000u)|0xe112u : 0;
+}
+/* BCS after HasQueuedMusic. Only the active fanfare return can continue
+ * behind doorway travel; an in-progress bank upload retains its wait. */
+uint32 SmItemDoorMusicHook(CpuState *cpu, uint32 pc24) {
+  if (!cpu->_flag_C || !SmItemPlanDoorMusic(cpu->ram)) return 0;
   cpu->_flag_C=0;
   return (pc24 & 0xff0000u) | 0xe66au;
 }
@@ -229,8 +275,9 @@ static void SmItemPickupActivate(void) {
   if (g_mute_jingle)
     for (size_t i = 0; i < sizeof(kMajor) / sizeof(kMajor[0]); ++i)
       hooks[n++] = 0x840000u | kMajor[i].music_lda;
-  if (g_no_freeze)
-    hooks[n++] = 0x82E668;
+  if (g_no_freeze) {
+    hooks[n++] = 0x82E071;hooks[n++] = 0x82E0D5;hooks[n++] = 0x82E668;
+  }
   if (g_no_freeze)
     for (size_t i = 0; i < sizeof(kBoxCalls) / sizeof(kBoxCalls[0]); ++i)
       hooks[n++] = 0x840000u | kBoxCalls[i].jsl;
@@ -239,7 +286,11 @@ static void SmItemPickupActivate(void) {
           g_skip_message, g_no_freeze, g_short_jingle, g_mute_jingle, armed, n);
 }
 
+static void SmItemPickupReset(void) {
+  g_skip_message=g_no_freeze=g_short_jingle=g_mute_jingle=false;
+}
 SNES_MOD_CONSTRUCTOR(sm_register_item_pickup_plugin) {
+  snes_mod_register_reset_callback(SmItemPickupReset);
   snes_mod_register_activation_plugin("super-metroid.pacing.item-pickup",
                                       SmItemPickupActivate);
 }
