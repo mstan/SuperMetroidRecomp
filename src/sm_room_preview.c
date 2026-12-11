@@ -11,6 +11,10 @@ typedef struct Preview {
   unsigned level_bytes;
   uint8_t scroll_x, scroll_y;
   bool level_background;
+  bool water;
+  uint16_t water_y;
+  uint16_t water_colors[3];
+  uint8_t water_options;
   uint8_t padding[256];
   uint8_t level[kLevelBytes], definitions[8192], tiles[65536], palette[512];
 } Preview;
@@ -97,6 +101,24 @@ static bool decode(Preview *p, const SmWorldRoom *room, uint16_t state, uint16_t
       !SmWorldUnpack(read_byte,NULL,read_long(tileset+3),p->tiles,32768) ||
       !SmWorldUnpack(read_byte,NULL,read_long(tileset+6),p->palette,sizeof(p->palette))) return false;
   if (!background(p,state,incoming)) return false;
+  unsigned fx=room->header==0x93fe || room->header==0x9461 ? read_word(s+6) : 0;
+  for (unsigned entries=0;(fx&0x8000) && entries<256;++entries,fx+=16) {
+    unsigned door=read_word(0x830000u+fx);
+    if (door==0xffff) break;
+    if (door && door!=incoming) continue;
+    /* These adjacent Crateria rooms share the native additive water FX.
+     * Other effects retain their existing presentation owner. */
+    p->water=read_byte(NULL,0x830009u+fx)==6 &&
+        read_byte(NULL,0x83000bu+fx)==0x18 && read_byte(NULL,0x83000fu+fx)==0x48;
+    if (p->water) {
+      p->water_y=(uint16_t)read_word(0x830002u+fx);
+      p->water_options=read_byte(NULL,0x83000cu+fx);
+      for (unsigned i=0;i<3;++i) {
+        p->water_colors[i]=(uint16_t)read_word(0x89aa4au+2*i);
+      }
+    }
+    break;
+  }
   p->room = room->header; p->state = state; p->incoming = incoming;
   p->width = room->width * 256; p->height = room->height * 256;
   for (unsigned sy=0; sy<room->height; ++sy) for (unsigned sx=0; sx<room->width; ++sx) {
@@ -293,7 +315,7 @@ bool SmRoomPreviewPixel(int x, int y, uint16_t *color) {
   return SmRoomPreviewPixelAt(x,y,camera_x,camera_y,color);
 }
 static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
-    unsigned first,unsigned end,const uint16_t *cap,unsigned *priority) {
+    unsigned first,unsigned end,const uint16_t *cap,const uint8_t *ram,unsigned *priority) {
   if (!color) return false;
   for (unsigned i=first;i<end && i<count;++i) {
     const Preview *p = residents[i]; int lx=x-p->x, ly=y-p->y;
@@ -313,7 +335,20 @@ static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
     int cx=view_x-p->x, cy=view_y-p->y;
     int bx=lx-cx+parallax(cx,p->scroll_x), by=ly-cy+parallax(cy,p->scroll_y);
     unsigned bt=0; bool background_valid=false;
-    if (p->level_background) {
+    if (ram && p->room==0x93fe && ly<1536) {
+      /* West Ocean streams its original sky rows instead of a library BG2
+       * map. Its HDMA band phases remain in RAM when crossing this hatch. */
+      unsigned phase=0;
+      for (unsigned band=0;band<23;++band) {
+        uint32_t descriptor=0x88aec1u+8*band;
+        if (ly<(int)read_word(descriptor)) break;
+        phase=word(ram+read_word(descriptor+6)+2);
+      }
+      bx=lx-cx+(int)phase;by=ly;
+      unsigned source=read_word(0x88ada6u+2*(ly/256));
+      bt=read_word(0x8a0000u+source+((ly&255)/8)*64+2*(((unsigned)bx/8)&31));
+      background_valid=true;
+    } else if (p->level_background) {
       if (bx>=0 && by>=0 && bx<p->width && by<p->height) {
         unsigned at=2+p->level_bytes+p->level_bytes/2+2*((by/16)*(p->width/16)+bx/16);
         bt=block_tile(p,word(p->level+at),bx,by);
@@ -337,9 +372,39 @@ static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
   return false;
 }
 bool SmRoomPreviewPixelAt(int x,int y,int view_x,int view_y,uint16_t *color) {
-  return preview_pixel_at(x,y,view_x,view_y,color,0,count,NULL,NULL);
+  return preview_pixel_at(x,y,view_x,view_y,color,0,count,NULL,NULL,NULL);
 }
 bool SmRoomPreviewDoorPixelAt(unsigned index,int x,int y,int view_x,int view_y,
-    const uint16_t cap[4],uint16_t *color,unsigned *priority) {
-  return index<count && preview_pixel_at(x,y,view_x,view_y,color,index,index+1,cap,priority);
+    const uint16_t cap[4],const uint8_t ram[0x20000],uint16_t *color,unsigned *priority) {
+  return index<count && preview_pixel_at(x,y,view_x,view_y,color,index,index+1,cap,ram,priority);
+}
+bool SmRoomPreviewWaterPixelAt(unsigned index,int x,int y,const uint8_t ram[0x20000],
+    const uint16_t vram[0x8000],uint16_t *color) {
+  if (index>=count || !color || word(ram+0x196e)!=6) return false;
+  const Preview *p=residents[index];
+  if (!p->water || (int16_t)p->water_y<0) return false;
+  int lx=x-p->x,ly=y-p->y,surface=p->water_y;
+  if (lx<0 || ly<0 || lx>=p->width || ly>=p->height) return false;
+  /* The native phase survives the doorway; reading it predicts the arrival
+   * tide without running another room's simulation. */
+  unsigned scale=p->water_options&0x80 ? 8 : p->water_options&0x40 ? 32 : 0;
+  int wave=(int16_t)read_word(0xa0b3c3u+2*ram[0x1975]);
+  int offset=wave*(int)scale;
+  surface+=offset>=0 ? offset/256 : -((-offset+255)/256);
+  if (ly<surface-8) return false;
+  if (ly<surface) {
+    if (surface>=p->height) return false;
+    unsigned block=word(p->level+2+2*((surface/16)*(p->width/16)+lx/16));
+    if ((block>>12)==8) return false;
+  }
+  unsigned fy=ly<surface ? 248u+(unsigned)(ly-surface+8) : 256u+((unsigned)(ly-surface)&255);
+  unsigned tx=((unsigned)lx/8)&31,ty=fy/8;
+  unsigned tile=vram[0x5800+tx+(ty&31)*32+(ty>=32 ? 1024 : 0)];
+  unsigned px=(lx&7)^((tile&0x4000) ? 7 : 0),py=(fy&7)^((tile&0x8000) ? 7 : 0);
+  unsigned bits=vram[(((ram[0x5e]&15)*4096)+(tile&1023)*8+py)&32767];
+  unsigned pixel=((bits>>(7-px))&1)|(((bits>>(15-px))&1)<<1);
+  if (!pixel) return false;
+  unsigned entry=((tile>>10)&7)*4+pixel;
+  *color=entry>=25 && entry<=27 ? p->water_colors[entry-25] : word(p->palette+2*entry);
+  return true;
 }

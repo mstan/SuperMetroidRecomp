@@ -2672,10 +2672,10 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
   }
 }
 
-/* Static scenery through these widened hatch apertures does not activate
+/* Static scenery beyond these widened doorways does not activate
  * the adjoining room or alter the player's saved connected-room choice. */
 static void scenery_portal_line(SmViewport view,int y,int cx,int cy,const uint8_t *ram,
-    const SnesRenderRegisters *registers,const uint16_t *palette,const uint16_t *objects,
+    const SnesRenderRegisters *registers,const uint16_t *vram,const uint16_t *palette,const uint16_t *objects,
     const uint8_t *owners,const uint8_t brightness[32],const uint8_t fade[32],
     const SmRoomScene *rooms,uint32_t *row) {
   const SmSceneryPortal *policy=scenery_portal(ram);
@@ -2690,7 +2690,7 @@ static void scenery_portal_line(SmViewport view,int y,int cx,int cy,const uint8_
   unsigned trigger=(unsigned)by*w+(unsigned)bx;
   if ((read16(ram,0x10002+2*trigger)>>12)!=9 || (ram[0x16402+trigger]&127)!=door->index) return;
   int along=dir<2 ? cy+y+1-by*16 : 0;
-  if (dir<2 && (along<0 || along>=64)) return;
+  if (!policy->surroundings && dir<2 && (along<0 || along>=64)) return;
   int ax=bx+(dir==0 ? -1 : dir==1 ? 1 : 0),ay=by+(dir==2 ? -1 : dir==3 ? 1 : 0);
   if (ax<0 || ay<0 || ax+(dir>=2 ? 3 : 0)>=(int)w || ay+(dir<2 ? 3 : 0)>=(int)h) return;
   uint16_t cap[4];
@@ -2701,12 +2701,21 @@ static void scenery_portal_line(SmViewport view,int y,int cx,int cy,const uint8_
     for (int sx=0;sx<view.width;++sx) {
       int x=sx-view.extra,wx=cx+x,wy=cy+y+1;
       if (x>=0 && x<256) continue;
-      if (dir>=2 && (wx<bx*16 || wx>=(bx+4)*16)) continue;
+      if (!policy->surroundings && dir>=2 && (wx<bx*16 || wx>=(bx+4)*16)) continue;
       uint16_t color;unsigned priority;
-      if (!SmRoomPreviewDoorPixelAt(i,wx,wy,cx,cy,cap,&color,&priority)) continue;
+      if (!SmRoomPreviewDoorPixelAt(i,wx,wy,cx,cy,cap,ram,&color,&priority)) continue;
       if (objects[sx] && (objects[sx]>>12)>priority) {
         row[sx]=object_colour(registers,palette,palette,brightness,objects[sx],0x500,false,objects[sx],owners[sx]);
       } else {
+        uint16_t water;
+        if (policy->surroundings && SmRoomPreviewWaterPixelAt(i,wx,wy,ram,vram,&water)) {
+          unsigned mixed=0;
+          for (unsigned shift=0;shift<15;shift+=5) {
+            unsigned channel=((color>>shift)&31)+((water>>shift)&31);
+            mixed|=(channel>31 ? 31 : channel)<<shift;
+          }
+          color=(uint16_t)mixed;
+        }
         row[sx]=((uint32_t)brightness[fade[color&31]]<<16)|
             ((uint32_t)brightness[fade[(color>>5)&31]]<<8)|brightness[fade[(color>>10)&31]];
       }
@@ -3293,7 +3302,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
           objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y]);
       if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
           background_lines,objects,object_owners,brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
-      if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->palette,
+      if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,
           objects,object_owners,brightness,preview_colors,row_rooms,out+y*viewport.width);
       if (ceres_haze && !hud_tail) ceres_haze_margin(viewport,y,matte_x,matte_y,&background_lines[0],
           &scanout,l->palette,brightness,out+y*viewport.width);
@@ -3411,7 +3420,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
           objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y]);
     if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
         mode==1 ? background_lines : NULL,objects,object_owners,brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
-    if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->palette,
+    if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,
         objects,object_owners,brightness,preview_colors,row_rooms,out+y*viewport.width);
     if (mode==1 && ceres_haze && !hud_tail) ceres_haze_margin(viewport,y,matte_x,matte_y,&background_lines[0],
         &scanout,l->palette,brightness,out+y*viewport.width);

@@ -13,10 +13,13 @@ static const SmRockPattern sm_rock_patterns[] = {
   {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
   {0xd387,0,0,0x8210}, /* The other side of the Plasma Spark hatch. */
 };
-typedef struct SmSceneryPortal { uint16_t room,door,destination; } SmSceneryPortal;
+typedef struct SmSceneryPortal {
+  uint16_t room,door,destination;
+  bool surroundings;
+} SmSceneryPortal;
 static const SmSceneryPortal sm_scenery_portals[]={
-  {0x93fe,0x89e2,0x9461},{0x9461,0x8a12,0x93fe},
-  {0xd340,0xa5b8,0xd387},{0xd387,0xa5d0,0xd340},
+  {0x93fe,0x89e2,0x9461,true},{0x9461,0x8a12,0x93fe,true},
+  {0xd340,0xa5b8,0xd387,false},{0xd387,0xa5d0,0xd340,false},
 };
 static const SmSceneryPortal *scenery_portal(const uint8_t *ram) {
   for (unsigned i=0;i<sizeof(sm_scenery_portals)/sizeof(*sm_scenery_portals);++i)
