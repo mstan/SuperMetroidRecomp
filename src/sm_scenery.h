@@ -93,9 +93,10 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
   unsigned front=cap_x==78 ? 81 : 46;
   unsigned phase=SmDoorPhase(scenery_rom_byte,NULL,ram,front,cap_y);
   if (phase==SM_DOOR_SHUT) return false;
-  if (current==0x00ff || current==(0x82|(original&0xc00))) return true;
+  unsigned blank=row==0 || row==3 ? 0x82 : 0xa2;
+  if (current==0x00ff || current==(blank|(original&0xc00))) return true;
   for (unsigned frame=1;frame<=3;++frame)
-    if (current==(0x8000|(original&0xc00)|(closed+frame))) return true;
+    if (current==((row==0 || row==3 ? 0x8000 : 0)|(original&0xc00)|(closed+frame))) return true;
   return false;
 }
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
