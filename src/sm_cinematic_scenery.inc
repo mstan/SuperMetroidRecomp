@@ -1,53 +1,60 @@
-/* The four authored Zebes star spritemaps contain stars alone. Repeat their
- * full 320-pixel field, not the planet, nebula, station or finished frame. */
-static uint16_t cinematic_star_vram[0x8000];
-static bool cinematic_star_graphics(void) {
-  if (cinematic_star_source==renderer_rom && renderer_rom) return true;
-  uint8_t graphics[0x4000];
-  size_t n=SmWorldUnpack(scenery_rom_byte,NULL,0x96ec76,graphics,sizeof(graphics));
-  if (n!=sizeof(graphics)) return false;
-  memset(cinematic_star_vram,0,sizeof(cinematic_star_vram));
-  for (unsigned i=0;i<n/2;++i) cinematic_star_vram[0x6000+i]=read16(graphics,i*2);
-  cinematic_star_source=renderer_rom;
-  return true;
-}
+/* Follow the live cinematic producers and their actual VRAM/palettes. Only
+ * star fields repeat; the station, planet, nebula and ship remain singular. */
 static bool cinematic_star_map(unsigned map) {
   return map==0x975e || map==0x979c || map==0x97bc || map==0x97d2;
 }
-static void cinematic_stars(const SmSourceFrame *f,const SmRasterLine *line,
+static bool cinematic_asteroid_map(unsigned map) {
+  return map==0x909d || map==0x94f7 || map==0x9150 || map==0x90fe;
+}
+static bool cinematic_space_scene(const uint8_t *ram) {
+  for (unsigned i=0;i<16;++i) {
+    unsigned map=read16(ram,0x1a5d+i*2);
+    if (cinematic_star_map(map) || cinematic_asteroid_map(map) ||
+        map==0x9478 || map==0x8fe7 || map==0x93d1) return true;
+  }
+  return false;
+}
+static void cinematic_objects(const SmSourceFrame *f,const SmRasterLine *line,
     const SnesRenderRegisters *p,int y,SmViewport view,uint16_t *objects) {
   unsigned state=read16(f->ram,0x998),phase=read16(f->ram,0x1f51);
-  if (!view.extra || (state!=34 && state!=37)) return;
-  bool station=phase>=0xc2e4 && phase<=0xc627;
-  uint16_t stars[SM_MAX_WIDTH]={0};
-  SmRasterLine source=*line;SnesRenderRegisters registers=*p;
-  if (station) {
-    if (!cinematic_star_graphics()) return;
-    source.vram=cinematic_star_vram;registers.obsel=3;
-    const unsigned maps[]={0x975e,0x979c,0x97bc,0x97d2};
-    /* Follow the station shot's native quarter-pixel drift, at background
-     * depth. The station and vortex remain entirely in their native layers. */
-    int dx=(int16_t)read16(f->ram,0x1993)/4,dy=(int16_t)read16(f->ram,0x1997)/4;
-    for (unsigned i=0;i<4;++i)
-      for (int repeat=-(view.extra/320+2);repeat<=view.extra/320+2;++repeat)
-        for (int down=-1;down<=1;++down)
-          enemy_map_pixels(&source,&registers,0x8c,maps[i],48+(int)(i&1)*160+repeat*320+dx,
-              47+(int)(i>>1)*160+down*320+dy,0x800,0,y,view,stars,false,NULL);
-  } else {
-    /* Read only the displayed star producers; never reinterpret cinematic
-     * RAM as gameplay actors or duplicate an unrecognized sprite object. */
-    const uint8_t *ram=f->object_state_valid && read16(f->object_ram,0x998)==state ? f->object_ram : f->ram;
-    for (unsigned i=0;i<16;++i) {
-      unsigned map=read16(ram,0x1a5d+i*2);
-      if (!cinematic_star_map(map)) continue;
-      int x=(int16_t)read16(ram,0x1a7d+i*2)-(int16_t)read16(ram,0x911);
-      int sy=(int16_t)read16(ram,0x1a9d+i*2)-(int16_t)read16(ram,0x915);
-      unsigned palette=read16(ram,0x1abd+i*2);
-      for (int repeat=-(view.extra/320+2);repeat<=view.extra/320+2;++repeat)
-        enemy_map_pixels(line,p,0x8c,map,x+repeat*320,sy,palette,0,y,view,stars,false,NULL);
+  if (!view.extra || (state!=30 && state!=34 && state!=37)) return;
+  uint16_t scenery[SM_MAX_WIDTH]={0};
+  const uint8_t *ram=f->object_state_valid && read16(f->object_ram,0x998)==state &&
+      read16(f->object_ram,0x1f51)==phase ? f->object_ram : f->ram;
+  for (unsigned i=0;i<16;++i) {
+    unsigned map=read16(ram,0x1a5d+i*2);
+    bool stars=cinematic_star_map(map) || map==0x9478;
+    bool nebula=map==0x8fe7 || map==0x93d1;
+    bool asteroids=cinematic_asteroid_map(map);
+    if (!stars && !nebula && !asteroids) continue;
+    uint16_t producer[SM_MAX_WIDTH]={0};
+    int x=(int16_t)read16(ram,0x1a7d+i*2)-(int16_t)read16(ram,0x911);
+    int sy=(int16_t)read16(ram,0x1a9d+i*2)-(int16_t)read16(ram,0x915);
+    unsigned palette=read16(ram,0x1abd+i*2);
+    if (stars || nebula) {
+      /* The four Zebes maps together cover the 256-pixel field. A 320-pixel
+       * period leaves both ordinary widescreen margins almost empty. Ceres
+       * mixes star tiles $1E8..$1EC with a nebula in two maps: repeat only
+       * those small stars, with the same live drift, fade and palette. */
+      for (int repeat=-(view.extra/256+2);repeat<=view.extra/256+2;++repeat)
+        enemy_map_tile_range_pixels(line,p,0x8c,map,x+repeat*256,sy,palette,0,y,view,producer,false,NULL,
+            nebula ? 0x1e8 : 0,nebula ? 0x1ec : 511);
+      if (nebula)
+        enemy_map_pixels(line,p,0x8c,map,x,sy,palette,0,y,view,producer,false,NULL);
+    } else {
+      /* These three asteroid producers wrap their X positions at $200.
+       * Rebuild their signed pieces instead of interpreting hidden OAM as
+       * new objects. This continues each real rock beyond the native edge. */
+      for (int wrap=-(view.extra/512+2);wrap<=view.extra/512+2;++wrap)
+        enemy_map_pixels(line,p,0x8c,map,x+wrap*512,sy,palette,0,y,view,producer,false,NULL);
     }
+    /* Preserve OBJ priority between producers before composing the field.
+     * Later low-depth stars must not erase a recovered foreground rock. */
+    for (int sx=0;sx<view.width;++sx)
+      if (producer[sx] && (producer[sx]>>12)>=(scenery[sx]>>12)) scenery[sx]=producer[sx];
   }
-  for (int x=0;x<view.width;++x) if (!objects[x] && stars[x]) objects[x]=stars[x];
+  for (int x=0;x<view.width;++x)
+    if (scenery[x] && (!objects[x] || (scenery[x]>>12)>(objects[x]>>12))) objects[x]=scenery[x];
 }
 static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport view) {
   unsigned phase=read16(ram,0x1f51);
@@ -65,7 +72,7 @@ static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport 
 static bool scenery_native_frame(const uint8_t *ram) {
   /* Flashbacks have staged actors just offscreen. The Ceres encounter is a
    * composed reveal; save rooms and ordinary small rooms retain widescreen. */
-  return read16(ram,0x998)==30 ||
+  return (read16(ram,0x998)==30 && !cinematic_space_scene(ram)) ||
       (read16(ram,0x79b)==0xe0b5 && foreground_room_visible(ram));
 }
 static void scenery_frame_row(uint32_t *row,SmViewport view) {

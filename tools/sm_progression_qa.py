@@ -293,6 +293,11 @@ class Session:
         direction = door['direction'] & 3
         x = (0xf0 if direction == 0 else 0x10) if direction < 2 else (door['cap_x'] & 15) * 16 + 32
         y = (door['cap_y'] & 15) * 16 + 32 if direction < 2 else (0xe0 if direction == 2 else 0x10)
+        # Ceres directions 0..3 have no arrival PLM: cap coordinates are
+        # placeholders. Preserve the authored hallway's vertical center,
+        # rather than placing Samus in its ceiling from a zero cap field.
+        if before['area'] == 6 and door['direction'] < 4 and direction < 2:
+            y = 127
         self.word(0xaf6, x)
         self.word(0xafa, y)
         self.word(0xb10, x)

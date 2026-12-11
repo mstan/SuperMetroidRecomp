@@ -225,6 +225,11 @@ bool SmSeamlessDoor(uint32_t *inputs) {
   };
   /* Remove stale transfer requests before the destination fills its queues. */
   put(0x330,0);
+  /* A Mode1 room does not consume the shaft's pending Mode7 queue. Without
+   * resetting it here, its four doorway map cells survive several Ceres
+   * crossings and are finally written into Ridley's departure image. New
+   * destination scripts retain authority to append their own transfers. */
+  put(0x334,0);put(0x2d0,0);
   for (unsigned i=0; ok && i<sizeof(setup)/sizeof(*setup); ++i)
     ok=entry_call(&b,setup[i].pc,setup[i].frame);
   if (ok) {

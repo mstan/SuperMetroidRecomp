@@ -139,7 +139,6 @@ static bool materialize_stock(const SmSourceFrame *f) {
 #endif
 static SnesRenderRegisters scanout;
 static const uint8_t *renderer_rom;
-static const uint8_t *cinematic_star_source;
 static size_t renderer_rom_size;
 static bool captured_mode7;
 static bool captured_mosaic;
@@ -182,7 +181,6 @@ const uint32_t *SmRendererStockFrame(void) {
   return frames[current].valid ? frames[current].stock : NULL;
 }
 void SmRendererSetRom(const uint8_t *rom, size_t size) {
-  cinematic_star_source=NULL;
   renderer_rom = rom;
   renderer_rom_size = size;
   SmRoomPreviewSetRom(rom, size);
@@ -503,7 +501,6 @@ static bool bg2_owner_motion(const SmSourceFrame *f, const SmSourceFrame *old,
 #include "sm_door_visual.inc"
 
 void SmRendererReset(void) {
-  cinematic_star_source=NULL;
   sight_mask_width = 0;
   door_visual.active = false;
   foreground_key=NULL;
@@ -1872,10 +1869,11 @@ static bool window_condition(unsigned mode, bool inside) {
 /* $A0:944A and $81:8AB8, interpreted only as rendering data. Do not call the
  * guest routines: WriteEnemyOams decrements shake timers and extended tilemap
  * handlers write guest RAM. Invisible/deleted enemies remain invisible. */
-static void enemy_map_pixels(const SmRasterLine *line, const SnesRenderRegisters *p,
+static void enemy_map_tile_range_pixels(const SmRasterLine *line, const SnesRenderRegisters *p,
                       unsigned bank, unsigned map, int origin_x, int origin_y,
                       unsigned palette, unsigned base_tile, int y,
-                      SmViewport viewport, uint16_t *pixels, bool include_center,const SmObjectClip *clip) {
+                      SmViewport viewport, uint16_t *pixels, bool include_center,const SmObjectClip *clip,
+                      unsigned first_tile,unsigned last_tile) {
   const uint8_t *data = rom_bytes(bank, map, 2);
   if (!data) return;
   unsigned count = read16(data, 0);
@@ -1886,6 +1884,8 @@ static void enemy_map_pixels(const SmRasterLine *line, const SnesRenderRegisters
                                   {16,64},{32,64},{16,32},{16,32}};
   for (unsigned i = count; i-- > 0;) {
     const uint8_t *entry = data + i * 5;
+    unsigned tile_number=read16(entry,3)&511;
+    if (tile_number<first_tile || tile_number>last_tile) continue;
     unsigned offset = read16(entry, 0);
     int dx = (int)(offset & 0x1ff);
     if (dx & 0x100) dx -= 512;
@@ -1913,6 +1913,13 @@ static void enemy_map_pixels(const SmRasterLine *line, const SnesRenderRegisters
                        128 | (((attr >> 9) & 7) * 16) | pixel;
     }
   }
+}
+static void enemy_map_pixels(const SmRasterLine *line, const SnesRenderRegisters *p,
+                      unsigned bank, unsigned map, int origin_x, int origin_y,
+                      unsigned palette, unsigned base_tile, int y,
+                      SmViewport viewport, uint16_t *pixels, bool include_center,const SmObjectClip *clip) {
+  enemy_map_tile_range_pixels(line,p,bank,map,origin_x,origin_y,palette,base_tile,y,
+      viewport,pixels,include_center,clip,0,511);
 }
 static void enemy_map(const SmRasterLine *line, const SnesRenderRegisters *p,
                       unsigned bank, unsigned map, int origin_x, int origin_y,
@@ -2342,6 +2349,9 @@ static SmForegroundStyle foreground_styles[SM_ROOM_RESIDENTS+1];
 static SmForegroundStyle foreground_style(const uint8_t *ram) {
   const uint8_t *state=rom_bytes(0x8f,read16(ram,0x7bb)+3,1);
   unsigned tileset=state ? *state : 0;
+  /* Climb's solid side padding continues the metal shaft wall, including
+   * its alternating structural bands, rather than meeting a dark matte. */
+  if (read16(ram,0x79b)==0x96ba) return SM_FOREGROUND_TECH;
   if (tileset==25) return SM_FOREGROUND_SAVE;
   if (read16(ram,0x79f)==3 || tileset==4 || tileset==5) return SM_FOREGROUND_SHIP;
   if (read16(ram,0x79f)==6 || tileset>=20) return SM_FOREGROUND_TECH;
@@ -2412,7 +2422,8 @@ static uint32_t object_colour(const SnesRenderRegisters *p,const uint16_t *backg
       sub==object ? palette : background_palette,brightness,main,sub,inside);
 }
 static void resident_objects(const SmRoomScene *rooms,const SmRoomImage *image, const SmRoomImage *old, unsigned index,
-    int camera_x, int camera_y, int y, SmViewport view, double alpha, bool actors, uint16_t pixels[SM_MAX_WIDTH]) {
+    int camera_x, int camera_y, int y, SmViewport view, double alpha, bool actors, bool intact_ceres,
+    uint16_t pixels[SM_MAX_WIDTH]) {
   const uint8_t *r=image->ram;
   SmRasterLine line={0}; line.vram=private_vram[index];
   SnesRenderRegisters p={0}; p.obsel=r[0x52];
@@ -2446,6 +2457,30 @@ static void resident_objects(const SmRoomScene *rooms,const SmRoomImage *image, 
       }
     } else enemy_map_pixels(&line,&p,bank,map,x,sy,palette,base,y,view,pixels,true,&clip);
   }
+  if (intact_ceres && image->placement.room==0xdf45) {
+    /* The shaft's parameter-2 helper covers the burned Mode7 doorway with
+     * an intact structural sprite. Its escape/progression AI is deliberately
+     * entry-only, so a fresh resident lacks that helper. Recover only its
+     * authored initial picture, never its script or destruction effects. */
+    bool present=false;
+    for (unsigned slot=0;slot<32;++slot) {
+      const uint8_t *e=r+0xf78+slot*64;
+      if (read16(e,0)==0xe23f && read16(e,60)==2) { present=true;break; }
+    }
+    const uint8_t *script=rom_bytes(0xa6,0xf610,6);
+    unsigned population=read16(r,0x7cf);
+    if (!present && script && read16(script,0)==0xf68b && read16(script,2)==1)
+      for (unsigned slot=0;slot<32;++slot) {
+        const uint8_t *e=rom_bytes(0xa1,population+slot*16,16);
+        if (!e || read16(e,0)==65535) break;
+        if (read16(e,0)!=0xe23f || read16(e,12)!=2) continue;
+        SmObjectClip clip={rooms,image->placement.room,camera_x,camera_y};
+        enemy_map_pixels(&line,&p,0xa6,read16(script,4),
+            (int16_t)read16(e,2)+image->placement.x-camera_x,
+            (int16_t)read16(e,4)+image->placement.y-camera_y,0xe00,0,y,view,pixels,true,&clip);
+        break;
+      }
+  }
   for (unsigned slot=0; slot<18; ++slot) {
     SmObjectClip clip={rooms,image->object_rooms[32+slot],camera_x,camera_y};
     unsigned off=slot*2;
@@ -2476,7 +2511,7 @@ static bool object_wins(uint16_t candidate,unsigned room,uint16_t current,unsign
       ((candidate&0xf000)==(current&0xf000) && room<current_room));
 }
 static void world_objects(SmViewport view,int y,int camera_x,int camera_y,const SmRoomScene *rooms,
-    const SmRoomScene *old_rooms,double alpha,uint16_t *pixels,uint8_t *owners) {
+    const SmRoomScene *old_rooms,double alpha,bool intact_ceres,uint16_t *pixels,uint8_t *owners) {
   memset(pixels,0,(size_t)view.width*sizeof(*pixels));memset(owners,255,(size_t)view.width);
   if (!rooms || y<32) return;
   for (unsigned i=0; i<rooms->count; ++i) {
@@ -2485,7 +2520,7 @@ static void world_objects(SmViewport view,int y,int camera_x,int camera_y,const 
       if (old_rooms->rooms[j].placement.room==image->placement.room && old_rooms->rooms[j].placement.state==image->placement.state)
         { old=&old_rooms->rooms[j];break; }
     uint16_t objects[SM_MAX_WIDTH]={0};
-    resident_objects(rooms,image,old,i,camera_x,camera_y,y,view,alpha,rooms->ownership || rooms->logic!=0,objects);
+    resident_objects(rooms,image,old,i,camera_x,camera_y,y,view,alpha,rooms->ownership || rooms->logic!=0,intact_ceres,objects);
     for (int x=0; x<view.width; ++x) {
       unsigned previous=owners[x]<rooms->count ? rooms->rooms[owners[x]].placement.room : 65536;
       if (object_wins(objects[x],image->placement.room,pixels[x],previous)) { pixels[x]=objects[x];owners[x]=(uint8_t)i; }
@@ -2778,9 +2813,9 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
     }
     ++render_stats.custom_lines;
     uint16_t objects[SM_MAX_WIDTH],root_objects[SM_MAX_WIDTH],player[SM_MAX_WIDTH]={0};uint8_t owners[SM_MAX_WIDTH];
-    world_objects(view,(int)y,cx,cy,rooms,NULL,1,objects,owners);
+    world_objects(view,(int)y,cx,cy,rooms,NULL,1,read16(f->ram,0x93f)==0,objects,owners);
     memset(root_objects,0,sizeof(root_objects));
-    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,root_objects);
+    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,read16(f->ram,0x93f)==0,root_objects);
     for (int sx=0;sx<view.width;++sx) if (root_objects[sx] &&
         object_wins(root_objects[sx],rooms->root,objects[sx],owners[sx]<rooms->count ? rooms->rooms[owners[sx]].placement.room : 65536)) {
       objects[sx]=root_objects[sx];owners[sx]=SM_ROOM_RESIDENTS;
@@ -3180,7 +3215,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     uint16_t foreign_objects[SM_MAX_WIDTH];uint8_t foreign_owners[SM_MAX_WIDTH],object_owners[SM_MAX_WIDTH];
     memset(object_owners,255,(size_t)viewport.width);
     world_objects(viewport,y,matte_x,matte_y,(mode==1 || mode==7) && !hud_tail ? row_rooms : NULL,
-        old_rooms,alpha,foreign_objects,foreign_owners);
+        old_rooms,alpha,read16(f->ram,0x93f)==0,foreign_objects,foreign_owners);
     bool reuse_center = false;
 #if SM_NATIVE_RASTER && SM_NATIVE_CENTER_REUSE
     bool foreign_center=false;
@@ -3197,7 +3232,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
      * when a sight needs the transparent-pixel mask; no extra composition. */
     sprites(&scanout, l, object_y, object_view, objects, f, previous, alpha,
             reuse_center && !sight_mask_enabled);
-    cinematic_stars(f,l,&scanout,y,viewport,objects);
+    cinematic_objects(f,l,&scanout,y,viewport,objects);
     if (gameplay_actor_state(state) && (viewport.extra || (rooms && rooms->ownership)) && renderer_rom) {
       /* Reverse $A0:884D's emission order because pixel writes overwrite.
        * The native center continues to use captured OAM exclusively. */

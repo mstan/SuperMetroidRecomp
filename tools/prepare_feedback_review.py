@@ -16,6 +16,144 @@ def enter_ceres_encounter(game,rooms):
     for door in path_to(rooms,game.state()['room'],0xe0b5):game.transition(door)
     game.step(90)
 
+def prepare_opening(a):
+    out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);(out/'states').mkdir()
+    rooms=Rom(a.rom).rooms()
+    manifest=dict(version=1,title='Super Metroid - Opening and shaft review',
+        exe=str(a.exe.resolve()),rom=str(a.rom.resolve()),
+        binary_sha256=hashlib.sha256(a.exe.read_bytes()).hexdigest(),
+        aspect='Fit',presentation_fps=0,no_sprite_limits=False,scenarios=[],
+        instructions='Five checks, with separate rows for their prepared views. Only these new results are recorded here.',
+        setup='Fresh native opening. Ceres access uses original door loaders; native pose/position and health grants bypass preparation. '
+              'Ridley retreats through the game handler at low player health. Native Ceres blackout initializes the space/planet cutscenes. '
+              'No victory flags are granted. States belong to this executable and retail input.')
+    game=None
+    def save_state(name):
+        game.command('clear_controller');game.command('savestate 7');game.step(2)
+        state=game.snapshot(name);target=out/'states'/(name+'.sav')
+        shutil.copyfile(game.output/'saves/save7.sav',target)
+        return dict(slot=7,state_file='states/'+target.name,room=state['room'],game_state=state['state'],
+            state=state,state_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),hud=True)
+    def case(ident,title,saved,steps,expected,connected):
+        manifest['scenarios'].append(dict(**saved,id=ident,title=title,steps=steps,expected=expected,
+            connected_rooms=connected,seamless=connected,reference='Prepared current-build view'))
+        (out/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+        print('Prepared '+ident+': '+title,flush=True)
+    def phase(targets,frames=12000):
+        for _ in range(frames//8):
+            if game.word(0x1f51) in targets:return
+            game.step(8)
+        raise RuntimeError('Native scene did not reach '+str(targets))
+    try:
+        game=Session(a.exe,a.rom,out/'preparation',wide=True,aspect='Fit',connected_rooms=True,
+            capture_profile=False,features=[],preserve_mod_defaults=True,window_size=(960,540))
+        manifest['mods_root']=str(game.output/'mods')
+        game.step(210)
+        for buttons,frames,wait in [('start',8,120),('start',8,360),('start',12,240)]:
+            game.step(frames,buttons);game.step(wait)
+        # Stop within the real opening, before boot() would skip through it.
+        for i in range(3000):
+            game.step(8,'a' if i%40==0 else '0')
+            if game.word(0x998)==30 and game.word(0x1f51)==0xbfda:break
+        else:raise RuntimeError('Fresh opening did not reach the station view')
+        game.step(40);initial=save_state('initial-station')
+        case('OP-03A','Stars - initial station',initial,
+            'Play the station view and watch both margins, including its movement and fade.',
+            'Stars fill the wider view coherently; the station and nebula remain singular.',True)
+        case('OP-04A','Asteroids - initial station',initial,
+            'Play this view and follow rocks across the original screen edges. Resize the window wider and narrower.',
+            'The moving rocks continue into the side margins with consistent movement and layering.',True)
+        for _ in range(100):
+            game.step(8,'a');game.step(300)
+            if game.word(0x998)==8:break
+        else:raise RuntimeError('Fresh opening did not reach Ceres gameplay')
+        game.step(600)
+        # Place the player at the real first hatch after fresh initialization.
+        # Native room/collision/door handlers, not a cold room pointer, own it.
+        for at,value in ((0xa1c,1),(0xa1e,8),(0xa20,1),(0xa22,8),
+                         (0xa42,0xe695),(0xa44,0xe725),(0xa60,0xe913),
+                         (0xaf6,192),(0xafa,639),(0xb10,192),(0xb14,639),
+                         (0x911,0),(0x915,512)):
+            game.word(at,value)
+        game.step(3);door=save_state('first-ceres-door')
+        if abs(door['state']['y']-639)>64:raise RuntimeError('First hatch placement did not settle')
+        case('OP-01','First Ceres door - initial visit',door,
+            'Walk through the first door, inspect its reverse side, then return through it.',
+            'Both views use the intact opening-phase colors and correct opening animation.',True)
+        # Exercise the real continuous crossing, including its entry setup;
+        # directly requesting the ordinary door-load state can hide a bug in
+        # this path. Only positioning along the route is accelerated.
+        for d in path_to(rooms,game.state()['room'],0xe0b5):
+            actors=game.read(0xf78,32*64)
+            hatch=next(i*64 for i in range(32) if
+                struct.unpack_from('<H',actors,i*64)[0]==0xe23f and
+                struct.unpack_from('<H',actors,i*64+60)[0]==1)
+            x,y=struct.unpack_from('<H',actors,hatch+2)[0]-32,struct.unpack_from('<H',actors,hatch+6)[0]
+            for at,value in ((0xaf6,x),(0xafa,y),(0xb10,x),(0xb14,y)):
+                game.word(at,value)
+            for _ in range(20):
+                game.step(15,'right+x')
+                if game.word(0x79b)==d['destination'] and game.word(0x998)==8:break
+            else:raise RuntimeError('Ceres crossing did not reach '+hex(d['destination']))
+            game.step(30)
+        game.step(90);game.word(0x9c2,19)
+        for _ in range(450):
+            game.step(8)
+            if game.word(0xfa8)==0xa9a0:break
+        else:raise RuntimeError('Native Ridley retreat did not reach the departure cue')
+        departure=save_state('ridley-departure')
+        case('OP-02','Ridley departure',departure,
+            'Play the departure and its transition. Try firing while Ridley leaves; inspect the tank and the area below him.',
+            'Only intended actors/effects appear, with the original timing and one carried Baby/tank.',True)
+        game.step(300)
+        game.word(0x9c2,99)
+        for _ in range(250):
+            if game.word(0x93f)==2:break
+            game.step(8)
+        else:raise RuntimeError('Native escape cue did not finish')
+        for d in path_to(rooms,game.state()['room'],0xdf8d):game.transition(d)
+        game.step(30)
+        if game.word(0x93f) not in (2,0x8000):raise RuntimeError('Native retreat did not establish the Ceres escape phase')
+        escape_door=save_state('first-door-escape')
+        case('OP-01B','First Ceres door - escape phase',escape_door,
+            'Inspect the first door from the corridor side, then approach the shaft during the escape.',
+            'The native escape-phase changes appear at their authored cue; intact colors do not replace genuine damaged art.',True)
+        # Enter the original blackout handler so IRQs, HDMA, palettes and
+        # cinematic resources are reset exactly as on leaving Ceres.
+        game.word(0x998,33);phase({0xc345})
+        escape=save_state('station-departure')
+        case('OP-03B','Stars - station departure',escape,
+            'Play through the station destruction, departure and fade; inspect both margins.',
+            'Stars retain wide coverage and their current fade/colors without repeating the station or ship.',True)
+        case('OP-04B','Asteroids - station departure',escape,
+            'Follow the rocks across the original screen edges during the departure.',
+            'Actual moving rocks remain visible beyond the original frame and keep their layer order.',True)
+        phase({0xc79c});planet=save_state('planet-reveal')
+        case('OP-03C','Stars - planet reveal and approach',planet,
+            'Play through the mosaic reveal, caption and ship approach. Watch the stars and resize the window.',
+            'Stars continue across the wide display through the complete shot; planet and ship remain singular.',True)
+        game.land()
+        for d in path_to(rooms,game.state()['room'],0x96ba):game.transition(d)
+        game.step(60);shaft=save_state('climb-connected')
+        case('OP-05B','Pirate shaft - Continuous Rooms On',shaft,
+            'Move through the shaft and scroll vertically. Inspect the side padding beside the metal walls.',
+            'Existing metal bands continue coherently into solid margins; real air and passages remain open.',True)
+        game.close();game=None
+        game=Session(a.exe,a.rom,out/'plain-preparation',wide=True,aspect='Fit',connected_rooms=False,
+            capture_profile=False,features=[],preserve_mod_defaults=True,window_size=(960,540))
+        game.boot();game.land()
+        for d in path_to(rooms,game.state()['room'],0x96ba):game.transition(d)
+        game.step(60);shaft=save_state('climb-plain')
+        case('OP-05A','Pirate shaft - Continuous Rooms Off',shaft,
+            'Move through the shaft and scroll vertically. Inspect the side padding beside the metal walls.',
+            'Existing metal bands continue coherently into solid margins; real air and passages remain open.',False)
+        order={'OP-01':0,'OP-01B':1,'OP-02':2,'OP-03A':3,'OP-03B':4,'OP-03C':5,'OP-04A':6,'OP-04B':7,'OP-05A':8,'OP-05B':9}
+        manifest['scenarios'].sort(key=lambda c:order[c['id']])
+        manifest['rom_sha256']=hashlib.sha256(a.rom.read_bytes()).hexdigest()
+        (out/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+    finally:
+        if game:game.close()
+
 def prepare_scenery(a):
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);(out/'states').mkdir()
     features=['super-metroid.map-hud/pause-map','super-metroid.map-hud/world-map']
@@ -205,10 +343,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ('exe','rom','out'):p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--scenery',action='store_true',help='Prepare the scenery, opening, framing and map review')
+    p.add_argument('--opening',action='store_true',help='Prepare opening scenery, Ceres and Climb review views')
     p.add_argument('--seed-review',type=Path,help='Prepare only the reported scenery follow-up cases from an earlier review')
     p.add_argument('--scenery-cases',nargs='+',choices=('SC-03','SC-04','SC-07','SC-09','SC-16','SC-16B'),
                    help='Select follow-up cases without repeating accepted setups')
     a=p.parse_args()
+    if a.opening:return prepare_opening(a)
     if a.scenery:return prepare_scenery_followup(a) if a.seed_review else prepare_scenery(a)
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     (out/'states').mkdir()
