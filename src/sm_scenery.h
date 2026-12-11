@@ -81,14 +81,32 @@ static unsigned scenery_rock_pattern(const uint8_t *ram) {
   }
   return 0;
 }
+static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigned y,unsigned original,unsigned current) {
+  /* These are the hidden reverse caps inside the two declared pockets.
+   * Native opening draws replace their four cells; that animation must not
+   * punch a hole in the visual continuation. Other changed cells still win. */
+  unsigned cap_x=room==0x93fe && x==78 ? 78 : 49;
+  unsigned cap_y=room==0x93fe ? 38 : room==0xd340 ? 22 : 0;
+  if (!cap_y || x!=cap_x || y<cap_y || y>=cap_y+4) return false;
+  unsigned row=y-cap_y,closed=row==0 || row==3 ? 12 : 44;
+  if ((original&0x3ff)!=closed || (original>>12)!=(row ? 13 : 12)) return false;
+  unsigned front=cap_x==78 ? 81 : 46;
+  unsigned phase=SmDoorPhase(scenery_rom_byte,NULL,ram,front,cap_y);
+  if (phase==SM_DOOR_SHUT) return false;
+  if (current==0x00ff || current==(0x82|(original&0xc00))) return true;
+  for (unsigned frame=1;frame<=3;++frame)
+    if (current==(0x8000|(original&0xc00)|(closed+frame))) return true;
+  return false;
+}
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
   if (x<0 || y<0) return 0;
   unsigned room=read16(ram,0x79b),bx=(unsigned)x/16,by=(unsigned)y/16;
   const SmRockLayout *layout=&scenery_layouts[owner];
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
   if (!layout->valid || layout->room!=room || layout->state!=read16(ram,0x7bb) ||
-      !w || !h || (uint64_t)w*h>0x3200 || bx>=w || by>=h ||
-      read16(ram,0x10002+2*(by*w+bx))!=layout->blocks[by*w+bx]) return 0;
+      !w || !h || (uint64_t)w*h>0x3200 || bx>=w || by>=h) return 0;
+  unsigned original=layout->blocks[by*w+bx],current=read16(ram,0x10002+2*(by*w+bx));
+  if (current!=original && !scenery_back_cap(ram,room,bx,by,original,current)) return 0;
   for (unsigned i=0;i<sizeof(sm_rock_fills)/sizeof(*sm_rock_fills);++i) {
     const SmRockFill *p=&sm_rock_fills[i];
     if (room==p->room && bx>=p->left && bx<p->right && by>=p->top && by<p->bottom)

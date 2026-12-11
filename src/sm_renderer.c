@@ -1,5 +1,6 @@
 #include "sm_renderer.h"
 #include "sm_room_preview.h"
+#include "sm_door.h"
 #ifndef SM_NATIVE_RASTER
 #define SM_NATIVE_RASTER 0
 #endif
@@ -554,6 +555,14 @@ void SmRendererBeginFrame(const uint8_t ram[0x20000], unsigned number) {
   capture_failed[current] = !SnesRasterSnapshotBegin(&vram_snapshots[current], 0x10000, 224);
   f->number = number;
   memcpy(f->ram, ram, sizeof(f->ram));
+  if (foreground_room_visible(ram)) {
+    int px=(int16_t)read16(ram,0xaf6),py=(int16_t)read16(ram,0xafa);
+    SmDoorMirrorView(scenery_rom_byte,NULL,f->ram,px,py);
+    for (unsigned i=0;f->rooms && f->rooms->root==read16(ram,0x79b) && i<f->rooms->count;++i) {
+      SmRoomImage *image=&f->rooms->rooms[i];
+      SmDoorMirrorView(scenery_rom_byte,NULL,image->ram,px-image->placement.x,py-image->placement.y);
+    }
+  }
   unsigned latest = (object_publication_head + SM_OBJECT_PUBLICATIONS - 1) % SM_OBJECT_PUBLICATIONS;
   memcpy(f->object_ram, object_state_latched ? object_publications[latest] : ram, sizeof(f->object_ram));
   /* Resolve against actual uploaded OAM when raster capture begins. Pending
@@ -2811,6 +2820,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       viewport.extra < 0 || viewport.width != 256 + 2 * viewport.extra) return false;
   memset(out, 0, (size_t)viewport.width * 224 * sizeof(*out));
   unsigned state = read16(f->ram, 0x998);
+  bool framed=scenery_native_frame(f->ram);
+  if (framed) hud_anchored=false;
   bool room = room_state(state);
   bool ceres=read16(f->ram,0x79f)==6;
   unsigned fx_type=read16(f->ram,0x196e);
@@ -2836,7 +2847,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
 #endif
     bool result=native_world(out,viewport,hud_anchored,f,previous,rooms,alpha);
     if (scenery_native_frame(rooms->native_root.ram))
-      for (unsigned y=32;y<224;++y) scenery_frame_row(out+y*viewport.width,viewport);
+      for (unsigned y=0;y<224;++y) scenery_frame_row(out+y*viewport.width,viewport);
     return result;
   }
   /* The verified pre-NMI producer owns the displayed palette; pending guest
@@ -3367,7 +3378,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     for (unsigned y=0;y<224;++y) {
       uint32_t *row=out+y*viewport.width;
       cinematic_picture_sides(row,f->ram,viewport);
-      if (frame && (state==30 || y>=32)) scenery_frame_row(row,viewport);
+      if (frame) scenery_frame_row(row,viewport);
       if (hd_frame) {
         SnesHdLine native={0};native.kind=kSnesHdNative;
         memcpy(native.native,row,(size_t)viewport.width*sizeof(*row));

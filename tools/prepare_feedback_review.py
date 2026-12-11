@@ -37,8 +37,8 @@ def prepare_scenery(a):
         manifest['scenarios'].append(case)
         (out/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
         print(f"Prepared {case['id']}: {title}",flush=True)
-    def enter(room):
-        game.command('loadstate 0');game.step(3)
+    def enter(room,reset=True):
+        if reset:game.command('loadstate 0');game.step(3)
         game.invincible=True
         game.write(0x9a2,struct.pack('<HHHH',0x7125,0x7125,0x1007,0x1007))
         for at in (0x911,0x915,0x917,0x919,0x91d,0x91f,0x921,0x923):game.word(at,0)
@@ -67,6 +67,9 @@ def prepare_scenery(a):
         result=game.boss_assist(frames=300,phase=True)
         if not result['defeated']:raise RuntimeError('Kraid defeat preparation did not run the game completion handler.')
         manifest['kraid_setup']=result
+        # Reload through the original door with the real victory flag intact.
+        # A forced early death can leave the encounter's floor/actor residue.
+        enter(0xa59f,reset=False)
         save('Kraid - defeated ceiling',
              'Move across the room and inspect the ceiling and surrounding walls.',
              'No added ceiling remains after its original pieces are destroyed; surrounding scenery stays coherent.')
@@ -76,6 +79,7 @@ def prepare_scenery(a):
              'Scroll to Kraid on the Brinstar map and inspect the boss symbol and defeat mark.',
              'The original boss artwork uses its defeated colours and cross after the game sets the victory flag.')
         enter(0xe0b5)
+        game.step(150)
         save('Ceres / Ridley - framed encounter',
              'Play the reveal, move across the room and resize the window wider and narrower.',
              'The encounter retains its original framing. Staged objects do not appear early in side margins; HUD stays readable.')
@@ -112,12 +116,91 @@ def prepare_scenery(a):
                  'Real connected scenery and passages retain ownership; rock fills do not cover them or change traversal.',True)
     finally:game.close()
 
+def prepare_scenery_followup(a):
+    """Re-prepare only reported cases, retaining the earlier accepted record."""
+    seed=a.seed_review.resolve();previous=json.loads((seed/'manifest.json').read_text())
+    out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);(out/'states').mkdir()
+    features=previous['features'];rooms=Rom(a.rom).rooms()
+    manifest=dict(previous,title='Super Metroid - Scenery follow-up',exe=str(a.exe.resolve()),
+        binary_sha256=hashlib.sha256(a.exe.read_bytes()).hexdigest(),rom=str(a.rom.resolve()),
+        mods_root=str(out/'preparation/mods'),scenarios=[],previous_review=str(seed),
+        instructions='Only the reported cases are listed. Your 11 earlier passes remain accepted.',
+        setup='Fresh original-ROM setup and native door loading in this build. Defeated Kraid is reached through '
+              'the diagnostic death handler and reloaded through the original door; no victory flag is granted.')
+    game=None
+    try:
+        for connected,ids in ((False,('SC-03','SC-04','SC-07','SC-09')),(True,('SC-16','SC-16B'))):
+            if game:game.close()
+            directory=out/('connected-preparation' if connected else 'preparation')
+            game=Session(a.exe,a.rom,directory,wide=True,capture_profile=False,features=features,
+                         connected_rooms=connected,aspect='Fit',preserve_mod_defaults=True)
+            game.boot();game.land();game.command('savestate 0');game.step(2)
+            for ident in ids:
+                original=next(c for c in previous['scenarios'] if c['id']==('SC-16' if ident=='SC-16B' else ident))
+                game.command('loadstate 0');game.step(3);game.invincible=True
+                game.write(0x9a2,struct.pack('<HHHH',0x7125,0x7125,0x1007,0x1007))
+                for at in (0x911,0x915,0x917,0x919,0x91d,0x91f,0x921,0x923):game.word(at,0)
+                pointer={'SC-03':0x8a12,'SC-04':0xa5d0,'SC-07':0x91b6,
+                         'SC-09':0xabac,'SC-16':0x8d06,'SC-16B':0x8cee}[ident]
+                door=next(d for room in rooms.values() for d in room['doors'] if d['pointer']==pointer)
+                game.transition(door);game.step(10)
+                if ident=='SC-03':
+                    for at,value in ((0x9c6,50),(0x9c8,50),(0x9ca,20),(0x9cc,20)):game.word(at,value)
+                    game.word(0x9d2,0)
+                if ident=='SC-04':
+                    # Bypass only the encounter prerequisite. The original
+                    # grey-door link handler still draws/unlocks the cap;
+                    # this case reviews its scenery, not the enemy quota.
+                    width=game.word(0x7a5)
+                    for slot in range(40):
+                        header=game.word(0x1c37+2*slot)
+                        if header in (0xc842,0xc848,0xc84e,0xc854) and game.word(0x1c87+2*slot)==2*(22*width+46):
+                            game.word(0x1cd7+2*slot,0xbdb2);break
+                    else:raise RuntimeError('Expected Plasma Spark grey cap was not found.')
+                if ident=='SC-07':
+                    result=game.boss_assist(frames=300,phase=True)
+                    if not result['defeated']:raise RuntimeError('Kraid defeat preparation did not finish.')
+                    manifest['kraid_setup']=result
+                    game.transition(door)
+                if ident=='SC-09':
+                    # Start on the main floor rather than the invisible
+                    # native ledge below the entrance.
+                    game.word(0xaf6,96);game.word(0xb10,96)
+                if ident in ('SC-07','SC-09','SC-16B'):game.step(150)
+                game.command('clear_controller');game.command('savestate 1');game.step(2)
+                state=game.snapshot(ident+'-prepared');state_file='states/'+ident+'.sav'
+                source=game.output/'saves/save1.sav';shutil.copyfile(source,out/state_file)
+                case=dict(original,id=ident,slot=1,state_file=state_file,state=state,
+                          state_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+                if ident in ('SC-03','SC-04'):
+                    case.update(steps='Shoot the door and inspect it closed and open, then walk through and return.' if ident=='SC-03' else
+                                'Resume to watch the prepared grey-door unlock. Inspect the rock during opening, then walk through and return. The room-clear prerequisite was bypassed for this scenery check.',
+                                expected='The rock behind the hatch stays coherent; no reverse door suddenly appears when the cap opens.')
+                elif ident=='SC-07':
+                    case.update(steps='Walk and jump away from the entrance, then inspect the defeated ceiling.',
+                                expected='Samus moves normally. The extended ceiling remains absent after the real defeat.')
+                elif ident=='SC-09':
+                    case.update(steps='Play the reveal and resize the window. Inspect the HUD and the room together.',
+                                expected='The original room composition and its HUD form one centered frame; no staged content leaks at the sides.')
+                elif ident=='SC-16':
+                    case.update(title='Etecoon one-way door - blocked side',steps='Shoot toward and through the grey hatch. Inspect its reverse face, then try approaching it.',
+                                expected='Both faces present the blocked side as closed. The far face does not visibly open to a shot through the hatch.')
+                else:
+                    case.update(title='Etecoon one-way door - allowed side',steps='Shoot the blue hatch and pass through. After reaching the blocked side, turn and shoot again.',
+                                expected='Both faces appear enabled from the allowed side. After arriving on the blocked side, both reflect that restriction.')
+                manifest['scenarios'].append(case)
+                (out/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+                print('Prepared '+ident+': '+case['title'],flush=True)
+    finally:
+        if game:game.close()
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ('exe','rom','out'):p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--scenery',action='store_true',help='Prepare the scenery, opening, framing and map review')
+    p.add_argument('--seed-review',type=Path,help='Prepare only the reported scenery follow-up cases from an earlier review')
     a=p.parse_args()
-    if a.scenery:return prepare_scenery(a)
+    if a.scenery:return prepare_scenery_followup(a) if a.seed_review else prepare_scenery(a)
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     (out/'states').mkdir()
     features=['super-metroid.controls/zero-mission:aim-shoulder=L,missile=off',

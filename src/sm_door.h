@@ -35,6 +35,70 @@ static inline unsigned SmDoorPhase(SmWorldRead read,void *context,const uint8_t 
   unsigned type=SmDoorWord(ram+0x10002+block)>>12;
   return type==0 || type==4 ? SM_DOOR_OPEN : SM_DOOR_SHUT;
 }
+typedef struct SmDoorOneWay { unsigned x,y,back_x,back_y,orientation; } SmDoorOneWay;
+/* An authored permanent grey cap can have its reverse blue face in the same
+ * allocation (the Etecoon return is one). Require the native two-column
+ * trigger frame, not just two nearby cap-looking tiles. */
+static inline bool SmDoorOneWayAt(SmWorldRead read,void *context,const uint8_t *ram,
+    unsigned entry,SmDoorOneWay *out) {
+  unsigned header=read(context,0x8f0000u+entry)|(unsigned)read(context,0x8f0001u+entry)<<8;
+  if (header<0xc842 || header>0xc854 || (header-0xc842)%6) return false;
+  unsigned argument=read(context,0x8f0004u+entry)|(unsigned)read(context,0x8f0005u+entry)<<8;
+  unsigned selector=((argument>>8)&0x7c)>>1;
+  unsigned pre=read(context,0x84be4bu+selector)|(unsigned)read(context,0x84be4cu+selector)<<8;
+  if (pre!=0xbe1c) return false; /* Native PlayDudSound: no unlocking condition. */
+  unsigned x=read(context,0x8f0002u+entry),y=read(context,0x8f0003u+entry),orientation=(header-0xc842)/6;
+  int dx=orientation==0 ? 1 : orientation==1 ? -1 : 0;
+  int dy=orientation==2 ? 1 : orientation==3 ? -1 : 0;
+  unsigned w=SmDoorWord(ram+0x7a5),h=SmDoorWord(ram+0x7a7);
+  int bx=(int)x+3*dx,by=(int)y+3*dy;
+  if (!w || !h || (uint64_t)w*h>0x3200 || bx<0 || by<0 ||
+      x+(orientation>=2 ? 3u : 0u)>=w || y+(orientation<2 ? 3u : 0u)>=h ||
+      (unsigned)bx+(orientation>=2 ? 3u : 0u)>=w || (unsigned)by+(orientation<2 ? 3u : 0u)>=h) return false;
+  for (unsigned i=1;i<=2;++i) {
+    unsigned at=2*((y+i*dy)*w+x+i*dx);
+    if ((SmDoorWord(ram+0x10002+at)>>12)!=9) return false;
+  }
+  *out=(SmDoorOneWay){x,y,(unsigned)bx,(unsigned)by,orientation};return true;
+}
+static inline bool SmDoorOnDisabledSide(const SmDoorOneWay *door,int x,int y) {
+  unsigned d=door->orientation;
+  return d==0 ? x<((int)door->x+2)*16 : d==1 ? x>=((int)door->x-1)*16 :
+      d==2 ? y<((int)door->y+2)*16 : y>=((int)door->y-1)*16;
+}
+static inline bool SmDoorBlockedBack(SmWorldRead read,void *context,const uint8_t *ram,
+    int player_x,int player_y,unsigned x,unsigned y) {
+  unsigned state=SmDoorWord(ram+0x7bb);
+  unsigned cursor=read(context,0x8f0014u+state)|(unsigned)read(context,0x8f0015u+state)<<8;
+  for (unsigned i=0;(cursor&0x8000) && i<256;++i,cursor+=6) {
+    if (!(read(context,0x8f0000u+cursor)|read(context,0x8f0001u+cursor))) break;
+    SmDoorOneWay door;
+    if (!SmDoorOneWayAt(read,context,ram,cursor,&door) || !SmDoorOnDisabledSide(&door,player_x,player_y)) continue;
+    if (door.orientation<2 ? x==door.back_x && y>=door.back_y && y<door.back_y+4 :
+        y==door.back_y && x>=door.back_x && x<door.back_x+4) return true;
+  }
+  return false;
+}
+/* Called only on renderer-owned frame copies. Collision, native PLMs and
+ * progression retain the original one-way contract. Each face shows the
+ * availability of the side the player currently occupies. */
+static inline void SmDoorMirrorView(SmWorldRead read,void *context,uint8_t *ram,int player_x,int player_y) {
+  unsigned state=SmDoorWord(ram+0x7bb),w=SmDoorWord(ram+0x7a5);
+  unsigned cursor=read(context,0x8f0014u+state)|(unsigned)read(context,0x8f0015u+state)<<8;
+  for (unsigned n=0;(cursor&0x8000) && n<256;++n,cursor+=6) {
+    if (!(read(context,0x8f0000u+cursor)|read(context,0x8f0001u+cursor))) break;
+    SmDoorOneWay door;if (!SmDoorOneWayAt(read,context,ram,cursor,&door)) continue;
+    bool disabled=SmDoorOnDisabledSide(&door,player_x,player_y);
+    unsigned sx=disabled ? door.x : door.back_x,sy=disabled ? door.y : door.back_y;
+    unsigned tx=disabled ? door.back_x : door.x,ty=disabled ? door.back_y : door.y;
+    for (unsigned i=0;i<4;++i) {
+      unsigned step=door.orientation<2 ? i*w : i;
+      unsigned source=SmDoorWord(ram+0x10002+2*(sy*w+sx+step));
+      unsigned value=source==0x00ff ? source : source^(door.orientation<2 ? 0x400 : 0x800);
+      unsigned at=0x10002+2*(ty*w+tx+step);ram[at]=(uint8_t)value;ram[at+1]=(uint8_t)(value>>8);
+    }
+  }
+}
 /* Body-only policy after the native weapon/quota handler starts opening.
  * Resolve native extension blocks, and admit only actual door-cap BTS values.
  * Closed, closing, ordinary shot blocks and trigger cells keep their policy. */
