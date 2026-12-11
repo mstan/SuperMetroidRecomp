@@ -138,6 +138,7 @@ static bool materialize_stock(const SmSourceFrame *f) {
 #endif
 static SnesRenderRegisters scanout;
 static const uint8_t *renderer_rom;
+static const uint8_t *cinematic_star_source;
 static size_t renderer_rom_size;
 static bool captured_mode7;
 static bool captured_mosaic;
@@ -180,6 +181,7 @@ const uint32_t *SmRendererStockFrame(void) {
   return frames[current].valid ? frames[current].stock : NULL;
 }
 void SmRendererSetRom(const uint8_t *rom, size_t size) {
+  cinematic_star_source=NULL;
   renderer_rom = rom;
   renderer_rom_size = size;
   SmRoomPreviewSetRom(rom, size);
@@ -190,6 +192,11 @@ static const uint8_t *rom_bytes(unsigned bank, unsigned address, size_t size) {
   size_t offset = ((bank & 0x7f) << 15) | (address & 0x7fff);
   if (offset > renderer_rom_size || size > renderer_rom_size - offset) return NULL;
   return renderer_rom + offset;
+}
+static uint8_t scenery_rom_byte(void *context,uint32_t address) {
+  if (context) ++*(size_t *)context;
+  const uint8_t *p=rom_bytes(address>>16,address&65535,1);
+  return p ? *p : 0;
 }
 
 /* Public ROM access for host-side overlays. The pause panel's ROM glyphs are
@@ -495,6 +502,7 @@ static bool bg2_owner_motion(const SmSourceFrame *f, const SmSourceFrame *old,
 #include "sm_door_visual.inc"
 
 void SmRendererReset(void) {
+  cinematic_star_source=NULL;
   sight_mask_width = 0;
   door_visual.active = false;
   foreground_key=NULL;
@@ -1904,6 +1912,7 @@ static void enemy_map(const SmRasterLine *line, const SnesRenderRegisters *p,
   bool include_center=clip && clip->rooms && clip->rooms->ownership && clip->room!=clip->rooms->root;
   enemy_map_pixels(line,p,bank,map,origin_x,origin_y,palette,base_tile,y,viewport,pixels,include_center,clip);
 }
+#include "sm_cinematic_scenery.inc"
 
 /* The tank head uses $A9:9357's private draw hook, even though the ordinary
  * enemy has its invisible bit set. Its animation script is separate from
@@ -2313,7 +2322,9 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
 static uint16_t private_vram[SM_ROOM_RESIDENTS+1][0x8000], private_palettes[SM_ROOM_RESIDENTS+1][256];
 static uint16_t foreground_fill[SM_ROOM_RESIDENTS+1][0x3200],foreground_distance[SM_ROOM_RESIDENTS+1][0x3200];
 static uint8_t foreground_horizontal[SM_ROOM_RESIDENTS+1][0x3200];
-/* Natural walls meet the room's dark backdrop. Ship and station interiors
+static uint16_t foreground_patterns[SM_ROOM_RESIDENTS+1];
+#include "sm_scenery.h"
+/* Unspecified natural walls meet the room's dark backdrop. Ship interiors
  * continue their horizontal structural bands, but never grow a floor,
  * stair, door trim or ceiling fragment vertically across unused space. */
 typedef enum SmForegroundStyle { SM_FOREGROUND_MATTE, SM_FOREGROUND_SHIP,
@@ -2339,6 +2350,8 @@ static void foreground_map(const uint8_t *ram,unsigned owner) {
   memset(foreground_distance[owner],255,sizeof(foreground_distance[owner]));
   memset(foreground_horizontal[owner],0,sizeof(foreground_horizontal[owner]));
   foreground_styles[owner]=foreground_style(ram);
+  foreground_patterns[owner]=(uint16_t)scenery_rock_pattern(ram);
+  scenery_prepare_layout(ram,owner);
   if (!w || !h || (uint64_t)w*h>0x3200) return;
   /* Four bounded sweeps extend only the cartridge's solid filler art.
    * Actual air, secrets, items and changed blocks retain their native art. */
@@ -2366,6 +2379,8 @@ static void prepare_foreground(const SmSourceFrame *f,const SmRoomScene *rooms) 
 static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsigned *block,unsigned *distance,bool *texture) {
   int w=(int)read16(ram,0x7a5),h=(int)read16(ram,0x7a7);
   if (!w || !h || (uint64_t)w*h>0x3200) return false;
+  unsigned fill=scenery_rock_fill(ram,owner,x,y);
+  if (fill) { *block=fill;*distance=0;*texture=true;return true; }
   int bx=x<0 ? -((-x+15)/16) : x/16,by=y<0 ? -((-y+15)/16) : y/16;
   int cx=bx<0 ? 0 : bx>=w ? w-1 : bx,cy=by<0 ? 0 : by>=h ? h-1 : by;
   unsigned index=(unsigned)(cy*w+cx),tile=read16(ram,0x10002+2*index),extra=(unsigned)(abs(bx-cx)+abs(by-cy));
@@ -2375,6 +2390,9 @@ static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsig
     *texture=foreground_horizontal[owner][index]!=0;
   } else { *block=(tile>>12)==8 ? tile : 0;*distance=extra;*texture=true; }
   *texture=*texture && foreground_styles[owner]!=SM_FOREGROUND_MATTE && by>=0 && by<h;
+  if (*block && foreground_patterns[owner] && by>=0 && by<h) {
+    *block=foreground_patterns[owner];*texture=true;
+  }
   return *block!=0;
 }
 static uint32_t object_colour(const SnesRenderRegisters *p,const uint16_t *background_palette,
@@ -2553,13 +2571,15 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
   unsigned rw=read16(root_ram,0x7a5),rh=read16(root_ram,0x7a7);
   if (!rw || !rh || (uint64_t)rw*rh>0x3200) return;
   for (int sx=0;sx<view.width;++sx) {
+    int wx=cx+sx-view.extra,wy=cy+y+1;
+    unsigned recipe=scenery_rock_fill(root_ram,SM_ROOM_RESIDENTS,wx,wy);
     /* Standalone widescreen only repairs empty margin pixels. The native
      * view and any authored scenery the regular composition drew keep priority. */
-    if (!rooms && ((sx>=view.extra && sx<view.extra+256) || (row[sx]&0xffffff))) continue;
-    int wx=cx+sx-view.extra,wy=cy+y+1;
+    if (!rooms && ((sx>=view.extra && sx<view.extra+256) ||
+        ((row[sx]&0xffffff) && !recipe && !foreground_patterns[SM_ROOM_RESIDENTS]))) continue;
     unsigned required=~0u;
     if (wx>=0 && wy>=0 && wx<(int)rw*16 && wy<(int)rh*16 &&
-        !foreground_padding(root_ram,read16(root_ram,0x10002+2*((wy/16)*(int)rw+wx/16)))) continue;
+        !recipe && !foreground_padding(root_ram,read16(root_ram,0x10002+2*((wy/16)*(int)rw+wx/16)))) continue;
     if (wx>=0 && wy>=0 && wx<(int)rw*16 && wy<(int)rh*16) required=SM_ROOM_RESIDENTS;
     bool authored=false;
     for (unsigned i=0;i<count;++i) {
@@ -2567,7 +2587,7 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
       if (wx<p->x || wy<p->y || wx>=p->x+p->width || wy>=p->y+p->height ||
           wx<p->left || wy<p->top || wx>=p->right || wy>=p->bottom) continue;
       unsigned tile=read16(image->ram,0x10002+2*(((wy-p->y)/16)*(p->width/16)+(wx-p->x)/16));
-      if (!foreground_padding(image->ram,tile)) { authored=true;break; }
+      if (!foreground_padding(image->ram,tile) && !scenery_rock_fill(image->ram,i,wx-p->x,wy-p->y)) { authored=true;break; }
       /* A connected allocation can overlap the active room's unused cells.
        * Its own padding is not authored scenery and must not replace the
        * active room's foreground with an unrelated room's wall texture. */
@@ -2814,7 +2834,10 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
 #if SM_NATIVE_RASTER
     if (!materialize_stock(f)) return false;
 #endif
-    return native_world(out,viewport,hud_anchored,f,previous,rooms,alpha);
+    bool result=native_world(out,viewport,hud_anchored,f,previous,rooms,alpha);
+    if (scenery_native_frame(rooms->native_root.ram))
+      for (unsigned y=32;y<224;++y) scenery_frame_row(out+y*viewport.width,viewport);
+    return result;
   }
   /* The verified pre-NMI producer owns the displayed palette; pending guest
    * RAM can already contain the following fade step. */
@@ -3111,6 +3134,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
      * when a sight needs the transparent-pixel mask; no extra composition. */
     sprites(&scanout, l, object_y, object_view, objects, f, previous, alpha,
             reuse_center && !sight_mask_enabled);
+    cinematic_stars(f,l,&scanout,y,viewport,objects);
     if (gameplay_actor_state(state) && (viewport.extra || (rooms && rooms->ownership)) && renderer_rom) {
       /* Reverse $A0:884D's emission order because pixel writes overwrite.
        * The native center continues to use captured OAM exclusively. */
@@ -3336,6 +3360,19 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     if (hd_line) {
       memcpy(hd.native, out + y * viewport.width, viewport.width * 4);
       hd_ok &= SnesHdFrameSetLine(hd_frame, (unsigned)y, &hd); hd_rows[y] = true;
+    }
+  }
+  bool frame=scenery_native_frame(f->ram);
+  if (frame || (state==34 && (read16(f->ram,0x1f51)==0xc79c || read16(f->ram,0x1f51)==0xc7ca))) {
+    for (unsigned y=0;y<224;++y) {
+      uint32_t *row=out+y*viewport.width;
+      cinematic_picture_sides(row,f->ram,viewport);
+      if (frame && (state==30 || y>=32)) scenery_frame_row(row,viewport);
+      if (hd_frame) {
+        SnesHdLine native={0};native.kind=kSnesHdNative;
+        memcpy(native.native,row,(size_t)viewport.width*sizeof(*row));
+        hd_ok &= SnesHdFrameSetLine(hd_frame,y,&native);hd_rows[y]=true;
+      }
     }
   }
   if (hd_frame) {

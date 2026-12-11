@@ -23,6 +23,7 @@ static void Rect(Canvas c,int x,int y,int w,int h,uint32_t color) {
 }
 static int X(Canvas c,int x16) { return c.v.x+c.v.width/2+(x16-c.v.center_x16)*c.v.cell/16; }
 static int Y(Canvas c,int y16) { return c.v.y+c.v.height/2+(y16-c.v.center_y16)*c.v.cell/16; }
+#include "sm_map_landmarks.inc"
 static void Arrow(Canvas c,int x,int y,int dx,int dy,uint32_t color) {
   int s=c.v.cell>=8 ? 3 : 2;
   for (int i=0; i<=s; ++i) {
@@ -207,7 +208,14 @@ void SmMapViewDraw(uint32_t *pixels,int stride,int height,const SmWorld *world,
     const SmWorldRoom *room=&world->rooms[i];
     if (view.area>=0 && room->area!=(unsigned)view.area) continue;
     uint16_t state=SmWorldRoomState(room,read,context,ram);
-    Doors(c,world,layout,room,state,ram); Markers(c,world,layout,room,state,ram);
+    Doors(c,world,layout,room,state,ram);
+  }
+  LandmarkLabels(c,world,layout,read,context,ram);
+  for (unsigned i=0;i<world->room_count;++i) {
+    const SmWorldRoom *room=&world->rooms[i];
+    if (view.area>=0 && room->area!=(unsigned)view.area) continue;
+    uint16_t state=SmWorldRoomState(room,read,context,ram);
+    Markers(c,world,layout,room,state,ram);
   }
   int px,py; SmMapPlayerPoint(world,layout,ram,view.area<0,&px,&py);
   if (view.area<0 || W(ram,0x79f)==(unsigned)view.area) {

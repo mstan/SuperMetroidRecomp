@@ -10,7 +10,11 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import time
+
+sys.path.insert(0,str(Path(os.environ.get('SNESRECOMP_ROOT',Path(__file__).resolve().parents[1]/'snesrecomp'))/'tools'))
+from sneslib.client import GameplayClient
 
 
 def stamp():
@@ -44,24 +48,23 @@ class ReviewGame:
             if (source.parent/'keybinds.ini').exists():shutil.copy2(source.parent/'keybinds.ini',self.player/'keybinds.ini')
         if hashlib.sha256(self.exe.read_bytes()).hexdigest()!=self.manifest['binary_sha256']:
             raise RuntimeError('Review binary differs from the prepared states. Prepare a new review bundle.')
-        self.headless=headless;self.process=None;self.sock=None;self.stream=None;self.logs=[]
+        self.headless=headless;self.process=None;self.client=None;self.logs=[]
         self.case=None;self.paused=True
 
     def command(self, command):
-        self.sock.sendall(command.encode('ascii')+b'\n')
-        reply=json.loads(self.stream.readline())
-        if 'connected' in reply:reply=json.loads(self.stream.readline())
+        reply=self.client.query(command,retry=False)
         if 'error' in reply or reply.get('ok') is False:raise RuntimeError(f'{command}: {reply}')
         with (self.runtime/'controller-commands.jsonl').open('a',encoding='utf-8') as f:
             f.write(json.dumps(dict(at=stamp(),command=command,reply=reply))+'\n')
         return reply
 
     def close(self):
-        if self.stream:self.stream.close();self.stream=None
-        if self.sock:self.sock.close();self.sock=None
-        # Only this selector's disposable child process is ever stopped.
+        if self.process and self.process.poll() is None and self.client:
+            self.command('runtime_quit')
+            self.process.wait()
+        if self.client:self.client.close();self.client=None
         if self.process and self.process.poll() is None:
-            self.process.terminate();self.process.wait(timeout=10)
+            raise RuntimeError('The test game is still running without a control connection; preserve it for inspection.')
         self.process=None
         for f in self.logs:f.close()
         self.logs=[]
@@ -71,14 +74,15 @@ class ReviewGame:
         with socket.socket() as s:
             s.bind(('127.0.0.1',0));port=s.getsockname()[1]
         config=(f'[General]\nAutosave=0\nRunAhead=0\nSkipLauncher=1\nDisableFrameDelay={int(self.headless)}\n'
-                '[Graphics]\nFullscreen=0\nWindowSize=960x540\nWindowScale=3\nRenderer=auto\nVSync=0\nNewRenderer=1\nNoSpriteLimits=1\n'
+                f'[Graphics]\nFullscreen=0\nWindowSize=960x540\nWindowScale=3\nRenderer={"software" if self.headless else "auto"}\nVSync=0\nNewRenderer=1\nNoSpriteLimits={int(self.manifest.get("no_sprite_limits",True))}\n'
                 f'[Sound]\nEnableAudio=1\nVolume={0 if self.headless else 100}\nAudioFreq=32000\nAudioChannels=2\nAudioSamples=512\n'
                 f'[Controller]\nSourceP1={source}\nSourceP2=0\nSourceP3=0\nSourceP4=0\n'
                 '[GamepadMap]\nEnableGamepad1=true\nEnableGamepad2=false\nEnableGamepad3=false\nEnableGamepad4=false\n'
                 f"[KeyMap]\nPause=Shift+p\nPauseDimmed=p\n[Rewind]\nEnabled={int(case.get('rewind_enabled',False))}\n")
         (self.runtime/'config.ini').write_text(config,encoding='utf-8')
         aspect=self.manifest.get('aspect','16:9')
-        (self.runtime/'sm-video.ini').write_text(f'[SuperMetroidVideo]\nEnhancedRenderer=1\nAspect={aspect}\nPresentationEnabled=1\nPresentationFPS=120\n'
+        fps=self.manifest.get('presentation_fps',120)
+        (self.runtime/'sm-video.ini').write_text(f'[SuperMetroidVideo]\nEnhancedRenderer=1\nAspect={aspect}\nPresentationEnabled={int(fps>0)}\nPresentationFPS={fps}\n'
             f"HudAnchored={int(case['hud'])}\n"
             f"NeighboringRoomLogic={int(case.get('neighboring_logic',True))}\n"
             f"SeamlessRooms={int(case.get('seamless',True))}\n"
@@ -97,25 +101,29 @@ class ReviewGame:
         self.process=subprocess.Popen([str(self.exe),'--config',str(self.runtime/'config.ini'),'--paused','--no-launcher',self.manifest['rom']],
             cwd=self.runtime,env=env,stdout=self.logs[0],stderr=self.logs[1],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         self.paused=True
-        deadline=time.monotonic()+30
-        while time.monotonic()<deadline:
+        while True:
             if self.process.poll() is not None:raise RuntimeError('Game exited; see runtime logs.')
-            try:self.sock=socket.create_connection(('127.0.0.1',port),timeout=.5);break
-            except OSError:time.sleep(.1)
-        if not self.sock:raise RuntimeError('Game debug connection did not open.')
-        self.sock.settimeout(15);self.stream=self.sock.makefile('rb')
+            client=GameplayClient(port,timeout=.5)
+            try:client._ensure_connected();self.client=client;break
+            except OSError:client.close();time.sleep(.1)
+        self.client.timeout=None;self.client._sock.settimeout(None)
         self.command('frame');self.reset()
         atomic_json(self.root/'session.json',dict(pid=self.process.pid,port=port,scenario=case['id'],paused=True,started=stamp()))
 
     def reset(self):
-        self.pause();self.command('set_controller 0')
+        self.client.begin_frame_steps();self.command('set_controller 0')
         slot=self.case['slot']
-        shutil.copyfile(self.root/f'states/save{slot}.sav',self.runtime/f'saves/save{slot}.sav')
+        source=self.root/self.case.get('state_file',f'states/save{slot}.sav')
+        expected=self.case.get('state_sha256')
+        if expected and hashlib.sha256(source.read_bytes()).hexdigest()!=expected:
+            raise RuntimeError('The prepared scenario state has changed.')
+        shutil.copyfile(source,self.runtime/f'saves/save{slot}.sav')
         self.command(f'loadstate {slot}')
-        result=self.command('step 3')
-        if result.get('timeout'):raise RuntimeError('Scenario load stalled.')
+        self.command('step 3')
+        self.paused=False;self.pause()
         state=self.state()
-        if state['room']!=self.case['room']:raise RuntimeError(f'Wrong room after load: {state}')
+        if state['room']!=self.case['room'] or state['game_state']!=self.case.get('game_state',8):
+            raise RuntimeError(f'Wrong scene after load: {state}')
         self.command('clear_controller')
         override=self.command('get_controller')
         if override.get('p1_active') or override.get('p2_active'):
@@ -129,15 +137,18 @@ class ReviewGame:
                     camera=[word(0x911),word(0x915)],health=word(0x9c2),frame=self.command('frame'))
 
     def play(self):
-        self.command('clear_controller');result=self.command('continue');self.paused=False
+        self.command('clear_controller');self.command('runtime_resume')
+        result=self.command('continue');self.paused=False
         return result
 
     def pause(self):
-        # Stop at the next frame boundary for owner interaction. The runner's
-        # plain pause command is intentionally a no-op for ring-query tooling.
+        # Park host playback as well as releasing any debugger frame gate.
+        # Otherwise a stepped frame can prevent the host consuming its pause.
+        if not self.process:return None
         if self.paused:return self.command('frame')
-        result=self.command('step 1')
-        if result.get('timeout'):raise RuntimeError('Could not stop at a frame boundary.')
+        self.command('runtime_pause');self.command('continue')
+        while not (result:=self.command('runtime_status'))['paused']:
+            time.sleep(.02)
         self.paused=True
         return result
 
@@ -154,11 +165,12 @@ def run_ui(root):
     game=ReviewGame(root)
     path=root/'observations.json'
     notes=json.loads(path.read_text()) if path.exists() else dict(version=1,binary_sha256=game.manifest['binary_sha256'],scenarios={})
-    window=tk.Tk();window.title('Super Metroid - Replay review')
+    panel_title=game.manifest.get('title','Super Metroid replay review')
+    window=tk.Tk();window.title(panel_title)
     window.geometry(f'720x740+{max(20,window.winfo_screenwidth()-760)}+40');window.minsize(670,660)
     style=ttk.Style();style.configure('Title.TLabel',font=('Segoe UI',15,'bold'))
     body=ttk.Frame(window,padding=16);body.pack(fill='both',expand=True)
-    ttk.Label(body,text='Super Metroid replay review',style='Title.TLabel').pack(anchor='w')
+    ttk.Label(body,text=panel_title,style='Title.TLabel').pack(anchor='w')
     ttk.Label(body,text='Independent setups. Loading or restarting resets only this private test game.').pack(anchor='w',pady=(4,8))
     listing=tk.Listbox(body,height=6,font=('Segoe UI',11),exportselection=False)
     listing.pack(fill='x')
@@ -169,7 +181,7 @@ def run_ui(root):
     ttk.Label(controls,text='Input:').pack(side='left')
     input_choice=ttk.Combobox(controls,textvariable=source,values=['Keyboard','Controller'],state='readonly',width=12)
     input_choice.pack(side='left',padx=(5,12))
-    status=tk.StringVar(value='Preparing first scenario...')
+    status=tk.StringVar(value='Choose a scenario and click Play to open it paused.')
     title=tk.StringVar();steps=tk.StringVar();expected=tk.StringVar();clip=tk.StringVar()
     ttk.Label(body,textvariable=title,font=('Segoe UI',12,'bold'),wraplength=670).pack(anchor='w',pady=(3,5))
     ttk.Label(body,textvariable=steps,wraplength=670,justify='left').pack(anchor='w',pady=4)
@@ -194,8 +206,8 @@ def run_ui(root):
 
     def describe(case):
         title.set(case['title']);steps.set(case['steps']);expected.set(case['expected'])
-        clip.set(case.get('reference','Original clip: clip_1,793,140,'+case.get('clip','')+'.mp4')+
-                 ' | '+game.manifest.get('aspect','16:9')+', 120 FPS presentation | '+('HUD at edges' if case['hud'] else 'Centered HUD'))
+        clip.set(case.get('reference','Prepared current-build scenario')+
+                 ' | '+game.manifest.get('aspect','16:9')+' | '+('HUD at edges' if case['hud'] else 'Centered HUD'))
         row=notes['scenarios'].get(case['id'],{});events=row.get('observations',[])
         history.set('Not reviewed yet.' if not events else 'Saved observations: '+str(len(events))+' | Latest: '+events[-1]['status']+' | Earlier failures remain in history.')
 
@@ -211,15 +223,23 @@ def run_ui(root):
         describe(case);status.set('Paused and ready. Click Play, then click the game window.')
 
     def play():
+        selected=game.manifest['scenarios'][listing.curselection()[0]]
+        if not game.process or game.case['id']!=selected['id']:
+            load();return
         game.play();status.set('Playing. Use Pause here to freeze a problem; Save screenshot + note records the current view.')
 
     def pause():
         game.pause();status.set('Paused. Write your observation, or click Play to continue.')
 
     def restart():
+        selected=game.manifest['scenarios'][listing.curselection()[0]]
+        if not game.process or game.case['id']!=selected['id']:
+            load();return
         save_draft();game.reset();status.set('Scenario restored and paused. Click Play to retry.')
 
     def record(value):
+        if not game.process or game.case['id']!=current[0]['id']:
+            raise RuntimeError('Open the selected scenario with Play or Load selected before recording its result.')
         save_draft();case=current[0]
         game.pause()
         prefix=datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'-'+case['id']
@@ -233,7 +253,7 @@ def run_ui(root):
     ttk.Button(controls,text='Restart',command=lambda:safe(restart)).pack(side='left',padx=3)
     ttk.Button(controls,text='Play',command=lambda:safe(play)).pack(side='left',padx=3)
     ttk.Button(controls,text='Pause',command=lambda:safe(pause)).pack(side='left',padx=3)
-    input_choice.bind('<<ComboboxSelected>>',lambda event:safe(load))
+    input_choice.bind('<<ComboboxSelected>>',lambda event:safe(load) if game.process else None)
     for label,value in [('Bug found','Bug found'),('Pass (reviewed)','Pass'),('Defer','Deferred'),('Save screenshot + note','Note')]:
         ttk.Button(verdict,text=label,command=lambda value=value:safe(lambda:record(value))).pack(side='left',padx=(0,6))
     def autosave():
@@ -241,7 +261,13 @@ def run_ui(root):
     def close():
         save_draft();game.close();window.destroy()
     window.protocol('WM_DELETE_WINDOW',close)
-    window.after(100,lambda:safe(load));window.after(3000,autosave)
+    def selected(event=None):
+        if game.process and not game.paused:game.pause()
+        save_draft();case=game.manifest['scenarios'][listing.curselection()[0]]
+        current[0]=case;describe(case)
+        text.delete('1.0','end');text.insert('1.0',notes['scenarios'].get(case['id'],{}).get('draft',''))
+    listing.bind('<<ListboxSelect>>',selected)
+    selected();window.after(3000,autosave)
     try:window.mainloop()
     finally:game.close()
 
@@ -252,8 +278,9 @@ def verify(root):
         for case in game.manifest['scenarios']:
             game.start(case);before=game.state()
             game.command('screenshot '+case['id']+'-selector.bmp')
+            game.client.begin_frame_steps()
             game.command('set_controller right');step=game.command('step 8');game.command('clear_controller')
-            after=game.state();assert after['game_state']==8,(case,after)
+            after=game.state();assert after['game_state']==case.get('game_state',8),(case,after)
             assert after['frame']['frame']>before['frame']['frame'],(before,after)
             game.play();time.sleep(.05);game.pause();time.sleep(.05)
             stopped=game.command('frame');time.sleep(.05)
