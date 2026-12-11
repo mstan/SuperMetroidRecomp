@@ -292,13 +292,21 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
 bool SmRoomPreviewPixel(int x, int y, uint16_t *color) {
   return SmRoomPreviewPixelAt(x,y,camera_x,camera_y,color);
 }
-bool SmRoomPreviewPixelAt(int x, int y, int view_x, int view_y, uint16_t *color) {
+static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
+    unsigned first,unsigned end,const uint16_t *cap,unsigned *priority) {
   if (!color) return false;
-  for (unsigned i = 0; i < count; ++i) {
+  for (unsigned i=first;i<end && i<count;++i) {
     const Preview *p = residents[i]; int lx=x-p->x, ly=y-p->y;
     if (x<p->left || x>=p->right || y<p->top || y>=p->bottom) continue;
     if (lx<0 || ly<0 || lx>=p->width || ly>=p->height) continue;
     unsigned block = word(p->level+2+2*((ly/16)*(p->width/16)+lx/16));
+    if (cap) {
+      unsigned dir=read_byte(NULL,0x830003u+p->incoming)&3;
+      unsigned cx=read_byte(NULL,0x830004u+p->incoming),cy=read_byte(NULL,0x830005u+p->incoming);
+      unsigned bx=(unsigned)lx/16,by=(unsigned)ly/16;
+      if (dir<2 ? bx==cx && by>=cy && by<cy+4 : by==cy && bx>=cx && bx<cx+4)
+        block=cap[dir<2 ? by-cy : bx-cx]^(dir<2 ? 0x400 : 0x800);
+    }
     /* $83FF is unallocated room padding, not visible authored scenery. */
     if (p->padding[(ly/256)*16+lx/256]) continue;
     unsigned tile=block_tile(p,block,lx,ly), pixel=tile_pixel(p,tile,lx,ly);
@@ -318,9 +326,20 @@ bool SmRoomPreviewPixelAt(int x, int y, int view_x, int view_y, uint16_t *color)
       background_valid=true;
     }
     unsigned bp=background_valid ? tile_pixel(p,bt,bx,by) : 0;
-    if (bp && (!pixel || (!(tile&0x2000) && (bt&0x2000)))) { tile=bt; pixel=bp; }
+    unsigned order=pixel ? (tile&0x2000 ? 12 : 8) : 5;
+    if (bp && (!pixel || (!(tile&0x2000) && (bt&0x2000)))) {
+      tile=bt;pixel=bp;order=bt&0x2000 ? 11 : 7;
+    }
     *color = word(p->palette+2*(pixel ? (((tile>>10)&7)*16+pixel) : 0));
+    if (priority) *priority=order;
     return true;
   }
   return false;
+}
+bool SmRoomPreviewPixelAt(int x,int y,int view_x,int view_y,uint16_t *color) {
+  return preview_pixel_at(x,y,view_x,view_y,color,0,count,NULL,NULL);
+}
+bool SmRoomPreviewDoorPixelAt(unsigned index,int x,int y,int view_x,int view_y,
+    const uint16_t cap[4],uint16_t *color,unsigned *priority) {
+  return index<count && preview_pixel_at(x,y,view_x,view_y,color,index,index+1,cap,priority);
 }

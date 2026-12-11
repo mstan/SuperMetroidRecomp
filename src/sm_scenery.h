@@ -8,9 +8,21 @@ static const SmRockPattern sm_rock_patterns[] = {
   {0x91f8,16,0,0x8111}, /* Landing Site: uninterrupted cave rock. */
   {0x92fd,16,0,0x8111}, /* Parlor. */
   {0x93fe,50,34,0x8111}, /* West Ocean. */
+  {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
   {0x9ad9,46,122,0x818f}, /* Green Brinstar: rock below the main shaft. */
   {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
+  {0xd387,0,0,0x8210}, /* The other side of the Plasma Spark hatch. */
 };
+typedef struct SmSceneryPortal { uint16_t room,door,destination; } SmSceneryPortal;
+static const SmSceneryPortal sm_scenery_portals[]={
+  {0x93fe,0x89e2,0x9461},{0x9461,0x8a12,0x93fe},
+  {0xd340,0xa5b8,0xd387},{0xd387,0xa5d0,0xd340},
+};
+static const SmSceneryPortal *scenery_portal(const uint8_t *ram) {
+  for (unsigned i=0;i<sizeof(sm_scenery_portals)/sizeof(*sm_scenery_portals);++i)
+    if (sm_scenery_portals[i].room==read16(ram,0x79b)) return &sm_scenery_portals[i];
+  return NULL;
+}
 typedef struct SmRockFill {
   uint16_t room, left, top, right, bottom, source_x, source_y, expected;
 } SmRockFill;
@@ -41,7 +53,7 @@ static void scenery_prepare_layout(const uint8_t *ram,unsigned owner) {
   unsigned room=read16(ram,0x79b),state=read16(ram,0x7bb);
   uint32_t expected=room==0x93fe ? 0x8c4b2363u : room==0xd340 ? 0xeb8d085cu :
       room==0xa59f ? 0xe63af215u : 0;
-  if (!expected) { layout->valid=false;return; }
+  if (!expected) { layout->valid=false;layout->compressed_size=0;return; }
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
   unsigned width=room==0x93fe ? 128 : room==0xd340 ? 64 : 32;
   unsigned height=room==0xa59f ? 32 : 96;
@@ -49,7 +61,7 @@ static void scenery_prepare_layout(const uint8_t *ram,unsigned owner) {
   const uint8_t *record=rom_bytes(0x8f,state,3);
   uint32_t address=record ? read16(record,0)|(uint32_t)record[2]<<16 : 0;
   const uint8_t *source=rom_bytes(address>>16,address&65535,1);
-  if (!source) { layout->valid=false;return; }
+  if (!source) { layout->valid=false;layout->compressed_size=0;return; }
   size_t available=renderer_rom_size-(size_t)(source-renderer_rom);
   /* Observe loaded-image overlays as well as RAM changes. Only this named
    * room's declared compressed input is read; nothing scans the cartridge. */
