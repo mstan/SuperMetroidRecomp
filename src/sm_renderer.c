@@ -2813,9 +2813,9 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
     }
     ++render_stats.custom_lines;
     uint16_t objects[SM_MAX_WIDTH],root_objects[SM_MAX_WIDTH],player[SM_MAX_WIDTH]={0};uint8_t owners[SM_MAX_WIDTH];
-    world_objects(view,(int)y,cx,cy,rooms,NULL,1,read16(f->ram,0x93f)==0,objects,owners);
+    world_objects(view,(int)y,cx,cy,rooms,NULL,1,read16(f->ram,0x93f)<2,objects,owners);
     memset(root_objects,0,sizeof(root_objects));
-    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,read16(f->ram,0x93f)==0,root_objects);
+    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,read16(f->ram,0x93f)<2,root_objects);
     for (int sx=0;sx<view.width;++sx) if (root_objects[sx] &&
         object_wins(root_objects[sx],rooms->root,objects[sx],owners[sx]<rooms->count ? rooms->rooms[owners[sx]].placement.room : 65536)) {
       objects[sx]=root_objects[sx];owners[sx]=SM_ROOM_RESIDENTS;
@@ -3215,7 +3215,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     uint16_t foreign_objects[SM_MAX_WIDTH];uint8_t foreign_owners[SM_MAX_WIDTH],object_owners[SM_MAX_WIDTH];
     memset(object_owners,255,(size_t)viewport.width);
     world_objects(viewport,y,matte_x,matte_y,(mode==1 || mode==7) && !hud_tail ? row_rooms : NULL,
-        old_rooms,alpha,read16(f->ram,0x93f)==0,foreign_objects,foreign_owners);
+        old_rooms,alpha,read16(f->ram,0x93f)<2,foreign_objects,foreign_owners);
     bool reuse_center = false;
 #if SM_NATIVE_RASTER && SM_NATIVE_CENTER_REUSE
     bool foreign_center=false;
