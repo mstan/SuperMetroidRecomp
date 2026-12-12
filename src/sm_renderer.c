@@ -1044,6 +1044,7 @@ typedef struct SmBackgroundLine {
   const uint16_t *revealed;
   const uint16_t *padding_fill;
   bool screen_space;
+  bool alarm_text;
   bool fx_surface;
   bool object_canvas;
   int canvas_x, canvas_y, canvas_width, canvas_height, canvas_scroll_x;
@@ -1173,7 +1174,14 @@ static uint16_t background_pixel(const SmBackgroundLine *b, const uint16_t *vram
   unsigned tile;
   bool hatch=b->room && b->layer==0 &&
       scenery_hatch_frame(b->room,b->world_x+x,b->world_y+y);
-  if ((margin || hatch) && b->room) {
+  /* The evacuation notice is written to fixed BG1 cells. A crossing
+   * can leave a nonzero ring-buffer offset under it. Read only its live
+   * glyphs at their screen positions and the terrain at world positions. */
+  unsigned glyph=b->alarm_text && (unsigned)x<256 && (unsigned)y<256 ?
+      vram[0x5000+(y>>3)*32+(x>>3)] : 0;
+  if ((glyph&0x3ff)>=0x182 && (glyph&0x3ff)<=0x19b) {
+    tile=glyph;px=x;py=y;
+  } else if ((margin || hatch || b->alarm_text) && b->room) {
     int wx = b->world_x + x, wy = b->world_y + y;
     uint16_t entry;
     if (b->revealed) {
@@ -3314,6 +3322,11 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
         !liquid_surface_line(&background_lines[2],y+1);
     if (reuse_center) ++render_stats.native_center_lines;
 #endif
+    if (mode==1 && (enabled&1) && read16(f->ram,0x79b)==0xe0b5 && y>=47 && y<103 &&
+        !((y+1)&8) && l->vram[0x5000+6*32+11]==0x3986) {
+      background_lines[0].alarm_text=true;
+      reuse_center=false;
+    }
     bool anchor_timer=ceres && viewport.extra && read16(f->ram,0x943) && ceres_timer(l);
     if (anchor_timer) reuse_center=false;
     SmViewport object_view=viewport;
@@ -3403,6 +3416,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     bool native_layer[3] = {false, false, false};
     if (mode == 1 && !reuse_center && !displaced) for (unsigned layer = 0; layer < 3; ++layer) {
       if (!(enabled & (1u << layer)) ||
+          (layer == 0 && background_lines[0].alarm_text) ||
           (layer == 2 && anchor_tail) ||
           ((scanout.mosaic & (1u << layer)) && (scanout.mosaic >> 4))) continue;
       native_layer[layer] = SnesRenderRegistersMode1TileRow(&scanout, l->vram, layer,
