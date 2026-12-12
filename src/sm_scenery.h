@@ -1,6 +1,18 @@
 /* Super Metroid presentation recipes. Coordinates name 16-pixel blocks in
  * the original room; all artwork comes from the currently loaded cartridge.
  * These recipes never alter the level, collision, scroll cells or PLMs. */
+static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) {
+  if (x<22*16 || x>=26*16 || !foreground_room_visible(ram)) return false;
+  unsigned room=read16(ram,0x79b);
+  /* Vertical loading can leave a cap in the streamed tilemap after its
+   * scroll origin changes. These structural frames use the live level,
+   * including the native PLM's opening/closing tiles, on both sides. */
+  return room==0x96ba ? y>=0 && y<6*16 :
+      room==0x92fd && y>=76*16 && y<80*16;
+}
+static bool scenery_hatch_line(const uint8_t *ram,int y) {
+  return scenery_hatch_frame(ram,22*16,y);
+}
 typedef struct SmRockPattern {
   uint16_t room, x, y, expected;
 } SmRockPattern;

@@ -1152,6 +1152,8 @@ static bool liquid_surface_blocked(const SmBackgroundLine *b,int x,int y) {
   return liquid_surface_line(b,y) &&
       !SmRoomLiquidSurfaceAir(b->fx_room,b->camera_x+x,b->liquid_surface);
 }
+static bool scenery_hatch_frame(const uint8_t *ram,int x,int y);
+static bool scenery_hatch_line(const uint8_t *ram,int y);
 static uint16_t background_pixel(const SmBackgroundLine *b, const uint16_t *vram,
                                  int x, int y, bool margin) {
   if (b->hud_extra) {
@@ -1169,7 +1171,9 @@ static uint16_t background_pixel(const SmBackgroundLine *b, const uint16_t *vram
   int size = b->size;
   int px, py;
   unsigned tile;
-  if (margin && b->room) {
+  bool hatch=b->room && b->layer==0 &&
+      scenery_hatch_frame(b->room,b->world_x+x,b->world_y+y);
+  if ((margin || hatch) && b->room) {
     int wx = b->world_x + x, wy = b->world_y + y;
     uint16_t entry;
     if (b->revealed) {
@@ -3217,10 +3221,12 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     world_objects(viewport,y,matte_x,matte_y,(mode==1 || mode==7) && !hud_tail ? row_rooms : NULL,
         old_rooms,alpha,read16(f->ram,0x93f)<2,foreign_objects,foreign_owners);
     bool reuse_center = false;
+    bool hatch_line=mode==1 && y>=32 && !hud_tail &&
+        scenery_hatch_line(f->ram,matte_y+y+1);
 #if SM_NATIVE_RASTER && SM_NATIVE_CENTER_REUSE
     bool foreign_center=false;
     for (int sx=viewport.extra; sx<viewport.extra+256; ++sx) if (foreign_objects[sx]) { foreign_center=true;break; }
-    reuse_center = !(rooms && rooms->ownership) && !foreign_center && !displaced && mode == 1 && alpha >= 1 && native_centers[current][y] && !hud_tail &&
+    reuse_center = !hatch_line && !(rooms && rooms->ownership) && !foreign_center && !displaced && mode == 1 && alpha >= 1 && native_centers[current][y] && !hud_tail &&
         !(viewport.extra && wide_windows[y].project_center) &&
         !liquid_surface_line(&background_lines[2],y+1);
     if (reuse_center) ++render_stats.native_center_lines;
@@ -3316,6 +3322,10 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
           ((scanout.mosaic & (1u << layer)) && (scanout.mosaic >> 4))) continue;
       native_layer[layer] = SnesRenderRegistersMode1TileRow(&scanout, l->vram, layer,
           0, y + 1, 256, native_backgrounds[layer]);
+      if (layer==0 && native_layer[layer] && hatch_line && background_lines[0].room)
+        for (int x=0;x<256;++x)
+          if (scenery_hatch_frame(f->ram,matte_x+x,matte_y+y+1))
+            native_backgrounds[0][x]=background_pixel(&background_lines[0],l->vram,x,y+1,true);
       if (layer==2 && native_layer[layer] && liquid_surface_line(&background_lines[2],y+1))
         for (int x=0;x<256;++x) if (liquid_surface_blocked(&background_lines[2],x,y+1))
           native_backgrounds[2][x]=0;

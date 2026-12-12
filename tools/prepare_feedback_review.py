@@ -136,8 +136,8 @@ def prepare_opening(a):
         for d in path_to(rooms,game.state()['room'],0x96ba):game.transition(d)
         game.step(60);shaft=save_state('climb-connected')
         case('OP-05B','Pirate shaft - Continuous Rooms On',shaft,
-            'Move through the shaft and scroll vertically. Inspect the side padding beside the metal walls.',
-            'Existing metal bands continue coherently into solid margins; real air and passages remain open.',True)
+            'Inspect the top hatch, go through it and return, then move through the shaft and scroll vertically.',
+            'The hatch has one coherent frame without an extra cap. Metal bands continue into solid margins; real air and passages remain open.',True)
         game.close();game=None
         game=Session(a.exe,a.rom,out/'plain-preparation',wide=True,aspect='Fit',connected_rooms=False,
             capture_profile=False,features=[],preserve_mod_defaults=True,window_size=(960,540))
@@ -145,8 +145,8 @@ def prepare_opening(a):
         for d in path_to(rooms,game.state()['room'],0x96ba):game.transition(d)
         game.step(60);shaft=save_state('climb-plain')
         case('OP-05A','Pirate shaft - Continuous Rooms Off',shaft,
-            'Move through the shaft and scroll vertically. Inspect the side padding beside the metal walls.',
-            'Existing metal bands continue coherently into solid margins; real air and passages remain open.',False)
+            'Inspect the top hatch, go through it and return, then move through the shaft and scroll vertically.',
+            'The hatch has one coherent frame without an extra cap. Metal bands continue into solid margins; real air and passages remain open.',False)
         order={'OP-01':0,'OP-01B':1,'OP-02':2,'OP-03A':3,'OP-03B':4,'OP-03C':5,'OP-04A':6,'OP-04B':7,'OP-05A':8,'OP-05B':9}
         manifest['scenarios'].sort(key=lambda c:order[c['id']])
         manifest['rom_sha256']=hashlib.sha256(a.rom.read_bytes()).hexdigest()
