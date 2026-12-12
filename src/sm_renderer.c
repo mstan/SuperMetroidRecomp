@@ -1790,14 +1790,35 @@ static bool object_pixel(const SmObjectClip *clip,int x,int y) {
   }
   return false;
 }
+static bool landing_ship(const SmSourceFrame *f,unsigned slot) {
+  const uint8_t *r=f->object_ram;
+  if (slot>=3 || read16(r,0x79b)!=0x91f8 || read16(r,0xf78)!=0xd07f) return false;
+  unsigned phase=read16(r,0xfb2);
+  return (phase==0xa80c || phase==0xa8d0) && (!slot || read16(r,0xf78+64*slot)==0xd0bf);
+}
 static SmObjectClip active_object_clip(const SmSourceFrame *f,unsigned slot) {
+  /* The scripted descent starts above the room. All three parts travel
+   * with the camera, independently of the walkable room boundary. */
+  if (landing_ship(f,slot)) return (SmObjectClip){0};
   return (SmObjectClip){f->rooms,f->rooms && slot<60 ? f->rooms->object_rooms[slot] : 0,
       (int16_t)read16(f->object_ram,0x911),(int16_t)read16(f->object_ram,0x915)};
+}
+/* The Ceres timer is one OAM group: five frame tiles, then six pairs
+ * of digit halves. Use the emitted group as its own anchor. The native
+ * timer can still be moving, and the camera can be between rooms. */
+static bool ceres_timer(const SmRasterLine *line) {
+  for (unsigned i=0;i<5;++i)
+    if (line->oam[2*i+1]!=0x3bf8-i) return false;
+  for (unsigned i=5;i<17;i+=2) {
+    unsigned top=line->oam[2*i+3];
+    if (top<0x3be0 || top>0x3be9 || line->oam[2*i+1]!=top+10) return false;
+  }
+  return true;
 }
 static void sprites(const SnesRenderRegisters *p, const SmRasterLine *line, int y,
                     SmViewport viewport, uint16_t *pixels,
                     const SmSourceFrame *f, const SmSourceFrame *previous, double alpha,
-                    bool reuse_center) {
+                    bool reuse_center, bool skip_timer) {
   static const int sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},
                                   {16,64},{32,64},{16,32},{16,32}};
   memset(pixels, 0, (size_t)viewport.width * sizeof(*pixels));
@@ -1817,6 +1838,7 @@ static void sprites(const SnesRenderRegisters *p, const SmRasterLine *line, int 
      * into the native area; unrecognized hidden reservations stay hidden. */
     bool native_footprint = x + size > 0 && x < 256;
     bool recovered = false;
+    if (skip_timer && slot<17) continue;
     if (interpolate_objects && grapple_motion[slot].valid &&
         grapple_motion[slot].position == position && grapple_motion[slot].attr == attr &&
         grapple_motion[slot].high == (high & 3)) {
@@ -2005,7 +2027,10 @@ static void enemies(const SmSourceFrame *f, const SmRasterLine *line,
                   palette, base_tile, y, viewport, pixels,&clip);
       }
     } else {
-      enemy_map(line, p, bank, map, x, sy, palette, base_tile, y, viewport, pixels,&clip);
+      if (f->rooms && f->rooms->ownership && landing_ship(f,(unsigned)slot))
+        enemy_map_pixels(line,p,bank,map,x,sy,palette,base_tile,y,viewport,pixels,true,NULL);
+      else
+        enemy_map(line,p,bank,map,x,sy,palette,base_tile,y,viewport,pixels,&clip);
     }
   }
 }
@@ -2337,7 +2362,8 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
                                 const uint16_t *active_objects, const uint16_t *active_palette,
                                 const uint8_t *object_owners,
                                 const SmRoomScene *rooms, const SmRoomScene *old_rooms, double alpha,
-                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide);
+                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide,
+                                const SmBackgroundLine *fog,const uint16_t *vram);
 
 static uint16_t private_vram[SM_ROOM_RESIDENTS+1][0x8000], private_palettes[SM_ROOM_RESIDENTS+1][256];
 static uint16_t foreground_fill[SM_ROOM_RESIDENTS+1][0x3200],foreground_distance[SM_ROOM_RESIDENTS+1][0x3200];
@@ -2416,6 +2442,19 @@ static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsig
   if (*block && foreground_patterns[owner] && by>=0 && by<h) {
     *block=foreground_patterns[owner];*texture=true;
   }
+  if (*block && foreground_styles[owner]==SM_FOREGROUND_SAVE && w==16 && h==16 &&
+      (bx<0 || bx>=w) && by>=0 && by<h) {
+    /* Continue the three-column stone courses from the far right of the
+     * save room. Skip the cap, passage and floor lip, even when the door
+     * is open. Stagger successive courses to avoid vertical seams. */
+    int row=by<6 ? by : by==6 ? 1 : 11+(by-7)%5;
+    int depth=bx<0 ? -bx-1 : bx-w;
+    int col=15-(depth+row/2)%3;
+    unsigned stone=read16(ram,0x10002+2*(16*row+col));
+    if ((stone>>12)==8 && !foreground_padding(ram,stone)) {
+      *block=stone^(bx<0 ? 0x400 : 0); *texture=true;
+    }
+  }
   return *block!=0;
 }
 static uint32_t object_colour(const SnesRenderRegisters *p,const uint16_t *background_palette,
@@ -2462,7 +2501,8 @@ static void resident_objects(const SmRoomScene *rooms,const SmRoomImage *image, 
     } else enemy_map_pixels(&line,&p,bank,map,x,sy,palette,base,y,view,pixels,true,&clip);
   }
   if (intact_ceres && image->placement.room==0xdf45) {
-    /* The shaft's parameter-2 helper covers the burned Mode7 doorway with
+    /* Escape phase 2 precedes the shaft event. Only the later tilt flag
+     * means the cover has been destroyed. The shaft's parameter-2 helper covers the burned Mode7 doorway with
      * an intact structural sprite. Its escape/progression AI is deliberately
      * entry-only, so a fresh resident lacks that helper. Recover only its
      * authored initial picture, never its script or destruction effects. */
@@ -2538,7 +2578,8 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
                                 const uint16_t *active_objects, const uint16_t *active_palette,
                                 const uint8_t *object_owners,
                                 const SmRoomScene *rooms, const SmRoomScene *old_rooms, double alpha,
-                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide) {
+                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide,
+                                const SmBackgroundLine *fog,const uint16_t *vram) {
   (void)old_rooms;(void)alpha;(void)preview_brightness;
   /* Only a published room scene authorizes foreign scenery. Widescreen
    * alone must not fall back to rendering immutable neighboring ROM rooms. */
@@ -2552,6 +2593,16 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
      * color math while this private room is being simulated. */
     room_colour_math(&p,r,live_haze);
     unsigned tm=r[0x69] ? r[0x69] : 19,ts=r[0x6b];
+    /* Climb and Pit share the same continuous screen-space mist. A fresh
+     * resident has no raster IRQ to install that layer's HDMA scroll or
+     * color math. Sample the live effect on both sides of the opening. */
+    bool mist=fog && live_haze && read16(r,0x196e)==12 &&
+        ((rooms->root==0x96ba && image->placement.room==0x975c) ||
+         (rooms->root==0x975c && image->placement.room==0x96ba));
+    if (mist) {
+      p=*live_haze;
+      tm=p.screenEnabled[0]; ts=p.screenEnabled[1];
+    }
     bool mode7=(r[0x56]&7)==7 && read16(r,0x783)!=0;
     SmMode7Line shaft={0};
     if (mode7) {
@@ -2568,6 +2619,7 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
           !(rooms->ownership && object_room_pixel(rooms,i+1,wx,wy))) continue;
       uint16_t layers[3],screens[2]={0x500,0x500};
       if (!SmRoomSceneSample(image,wx,wy,camera_x,camera_y,layers)) continue;
+      if (mist) layers[2]=background_pixel(fog,vram,x,y+1,true);
       if (mode7) {
         /* Mode7 stores an 8-bit map in each VRAM word's low byte and
          * packed pixels in its high byte. Mode1 bitplanes turn that native
@@ -2794,6 +2846,35 @@ static void native_body_origin(const uint8_t *ram,const SmRoomScene *rooms,int *
     if (sx < -32 || sx>288 || sy < -32 || sy>288) *x=*y=0;
   }
 }
+/* Timer OBJ belongs above the finished picture, including neighboring
+ * rooms and the matte outside the shaft. Draw its actual 8x8 tiles once
+ * using the raster palette, separate from all world-space clipping. */
+static bool timer_row(const SmSourceFrame *f,SmViewport view,int y,uint32_t *row) {
+  const SmRasterLine *l=&f->lines[y];
+  if (!view.extra || y<32 || y>=56 || read16(f->ram,0x79f)!=6 ||
+      !read16(f->ram,0x943) || !ceres_timer(l)) return false;
+  SnesRenderRegisters p={0};
+  memcpy(&p,l->registers,PPU_SAVESTATE_REGS_SIZE);
+  if (p.inidisp&0x80) return false;
+  unsigned base=(p.obsel&7)*8192+(((p.obsel>>3)&3)+1)*4096;
+  uint8_t brightness[32];
+  for (unsigned c=0;c<32;++c)
+    brightness[c]=(uint8_t)(((c<<3)|(c>>2))*(p.inidisp&15)/15);
+  p.cgwsel=p.cgadsub=0;
+  for (int i=16;i>=0;--i) {
+    unsigned pos=l->oam[i*2],tile=l->oam[i*2+1]&255;
+    int dy=y-32-(int)(pos>>8)+(int)(l->oam[0]>>8);
+    if (dy<0 || dy>=8) continue;
+    int x=view.width-52+(int)(pos&255)-(int)(l->oam[0]&255);
+    for (int dx=0;dx<8;++dx) {
+      if (x+dx<0 || x+dx>=view.width) continue;
+      unsigned pixel=tile_pixel(l->vram,base+tile*16,dx,dy,4);
+      if (!pixel) continue;
+      row[x+dx]=colour(&p,l->palette,brightness,(uint16_t)(0x400|128|5*16|pixel),0x500,false);
+    }
+  }
+  return true;
+}
 static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const SmSourceFrame *f,
     const SmSourceFrame *previous,const SmRoomScene *rooms,double alpha) {
   const SmRoomImage *root=&rooms->native_root;
@@ -2817,9 +2898,9 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
     }
     ++render_stats.custom_lines;
     uint16_t objects[SM_MAX_WIDTH],root_objects[SM_MAX_WIDTH],player[SM_MAX_WIDTH]={0};uint8_t owners[SM_MAX_WIDTH];
-    world_objects(view,(int)y,cx,cy,rooms,NULL,1,read16(f->ram,0x93f)<2,objects,owners);
+    world_objects(view,(int)y,cx,cy,rooms,NULL,1,read16(f->ram,0x93f)<=2,objects,owners);
     memset(root_objects,0,sizeof(root_objects));
-    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,read16(f->ram,0x93f)<2,root_objects);
+    resident_objects(rooms,root,NULL,SM_ROOM_RESIDENTS,cx,cy,(int)y,view,1,true,read16(f->ram,0x93f)<=2,root_objects);
     for (int sx=0;sx<view.width;++sx) if (root_objects[sx] &&
         object_wins(root_objects[sx],rooms->root,objects[sx],owners[sx]<rooms->count ? rooms->rooms[owners[sx]].placement.room : 65536)) {
       objects[sx]=root_objects[sx];owners[sx]=SM_ROOM_RESIDENTS;
@@ -2852,7 +2933,7 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
       }
       int ox,oy;native_body_origin(body,rooms,&ox,&oy);
       SmViewport shifted=view;shifted.extra+=ox+(int16_t)read16(body,0x911)-cx;
-      sprites(&obj,&cannon,(int)y-oy-(int16_t)read16(body,0x915)+cy,shifted,gun,f,NULL,1,false);
+      sprites(&obj,&cannon,(int)y-oy-(int16_t)read16(body,0x915)+cy,shifted,gun,f,NULL,1,false,false);
       for (int sx=0;sx<view.width;++sx) if (gun[sx]>=player[sx]) player[sx]=gun[sx];
     }
     for (int sx=0;sx<view.width;++sx) {
@@ -2937,6 +3018,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     if (!materialize_stock(f)) return false;
 #endif
     bool result=native_world(out,viewport,hud_anchored,f,previous,rooms,alpha);
+    if (result && ceres) for (int y=32;y<56;++y) timer_row(f,viewport,y,out+y*viewport.width);
     if (scenery_native_frame(rooms->native_root.ram))
       for (unsigned y=0;y<224;++y) scenery_frame_row(out+y*viewport.width,viewport);
     return result;
@@ -3130,7 +3212,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     /* The shaft's affine scene already owns the whole row. A neighboring
      * room drawn in unrotated coordinates can cover its lit terrain. */
     const SmRoomScene *row_rooms=ceres && mode==7 && fx_type==0x2a ? NULL : rooms;
-    const SnesRenderRegisters *live_haze=(ceres_haze || suit) && mode==1 && !hud_tail ? &scanout : NULL;
+    bool fog=fx_type==12 && mode==1 && !hud_tail;
+    const SnesRenderRegisters *live_haze=(ceres_haze || suit || fog) && mode==1 && !hud_tail ? &scanout : NULL;
     if (wide_windows[y].valid) {
       if (xray) ++render_stats.xray_lines;
       else if (eye_beam) ++render_stats.eye_beam_lines;
@@ -3219,7 +3302,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     uint16_t foreign_objects[SM_MAX_WIDTH];uint8_t foreign_owners[SM_MAX_WIDTH],object_owners[SM_MAX_WIDTH];
     memset(object_owners,255,(size_t)viewport.width);
     world_objects(viewport,y,matte_x,matte_y,(mode==1 || mode==7) && !hud_tail ? row_rooms : NULL,
-        old_rooms,alpha,read16(f->ram,0x93f)<2,foreign_objects,foreign_owners);
+        old_rooms,alpha,read16(f->ram,0x93f)<=2,foreign_objects,foreign_owners);
     bool reuse_center = false;
     bool hatch_line=mode==1 && y>=32 && !hud_tail &&
         scenery_hatch_line(f->ram,matte_y+y+1);
@@ -3231,13 +3314,15 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
         !liquid_surface_line(&background_lines[2],y+1);
     if (reuse_center) ++render_stats.native_center_lines;
 #endif
+    bool anchor_timer=ceres && viewport.extra && read16(f->ram,0x943) && ceres_timer(l);
+    if (anchor_timer) reuse_center=false;
     SmViewport object_view=viewport;
     int object_y=y;
     if ((mode==1 || mode==7) && y>=32 && !hud_tail) { object_view.extra-=camera_dx; object_y+=camera_dy; }
     /* Native-center reuse still owns the final colors. Decode its OBJ only
      * when a sight needs the transparent-pixel mask; no extra composition. */
     sprites(&scanout, l, object_y, object_view, objects, f, previous, alpha,
-            reuse_center && !sight_mask_enabled);
+            reuse_center && !sight_mask_enabled,anchor_timer);
     cinematic_objects(f,l,&scanout,y,viewport,objects);
     if (gameplay_actor_state(state) && (viewport.extra || (rooms && rooms->ownership)) && renderer_rom) {
       /* Reverse $A0:884D's emission order because pixel writes overwrite.
@@ -3344,7 +3429,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       suit_backdrop_margin(viewport,&wide_windows[y],&scanout,brightness,out+y*viewport.width);
       neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, brightness, preview_brightness,out + y * viewport.width,
-          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y]);
+          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y],
+          fog ? &background_lines[2] : NULL,l->vram);
       if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
           background_lines,objects,object_owners,brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
       if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,
@@ -3462,7 +3548,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     if (mode == 1 || mode == 7)
       neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, brightness, preview_brightness,out + y * viewport.width,
-          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y]);
+          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y],
+          fog ? &background_lines[2] : NULL,l->vram);
     if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
         mode==1 ? background_lines : NULL,objects,object_owners,brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
     if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,
@@ -3487,6 +3574,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       }
     }
   }
+  if (ceres && room) for (int y=32;y<56;++y)
+    if (timer_row(f,viewport,y,out+y*viewport.width)) hd_rows[y]=false;
   if (hd_frame) {
     for (unsigned y = 0; y < 224; ++y) if (!hd_rows[y]) {
       SnesHdLine row = {0}; row.kind = kSnesHdNative;

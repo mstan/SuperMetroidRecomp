@@ -7,7 +7,7 @@
  * reserve capacity / 100, missile/super/power-bomb capacity / 5, plus one per
  * collected item and beam bit in its tables ($8B:E721, $8B:E737).
  *
- * ammo-totals: maximum missile, super missile and power bomb capacity,
+ * Optional maximum missile, super missile and power bomb capacity,
  * on the pause screens. Gameplay already has native ammo counters.
  */
 
@@ -65,56 +65,48 @@ int SmModItemPercent(const uint8_t *wram) {
   return count;
 }
 
-static void Panel(uint32_t *pixels, int stride, int height, int x, int y, const char *text) {
-  int w = (int)strlen(text) * 8 + 6;
-  snes_ovl_fill_rect(pixels, stride, height, x, y, w, 12, 0xFF000818u);
-  snes_ovl_stroke_rect(pixels, stride, height, x, y, w, 12, 0xFF3060A0u);
-  snes_ovl_draw_text(pixels, stride, height, x + 3, y + 2, text, 0xFFE8F0FFu, 1);
-}
+static bool show_time,show_ammo,first_right;
 
-/* ── pause-stats ─────────────────────────────────────────────────────── */
+static void Panel(uint32_t *pixels,int stride,int height,int left,int right,int y,
+                  bool align_right,const char *text) {
+  int w=(int)strlen(text)*8+4;
+  if (w>(right-left)/2-2) return;
+  int x=align_right ? right-w : left;
+  snes_ovl_fill_rect(pixels,stride,height,x,y,w,10,0xff08102cu);
+  snes_ovl_draw_text(pixels,stride,height,x+2,y+1,text,0xffaeefffu,1);
+}
 
 static void SmPauseStatsDraw(uint32_t *pixels, int stride, int width, int height,
                              int stage_x, const uint8_t *wram) {
-  (void)width;
   if (!Paused(wram)) return;
+  /* The full world map has a legend at the top and a free footer.
+   * The native pages have a 256px frame even on a wide display. */
+  bool world=SmMapFullScreen(wram);
+  int left=world ? 8 : stage_x+12,right=world ? width-8 : stage_x+244;
+  int y=world ? height-12 : 49;
   char text[48];
-  snprintf(text, sizeof(text), "%02u:%02u:%02u %d%%",
-           (unsigned)Word(wram, kTimeHours), (unsigned)Word(wram, kTimeMinutes),
-           (unsigned)Word(wram, kTimeSeconds), SmModItemPercent(wram));
-  /* The bottom rows, below the pause screens' L/R button bar. */
-  Panel(pixels, stride, height, SmMapFullScreen(wram) ? 8 : stage_x + 8, height - 12, text);
+  if (show_time) {
+    snprintf(text,sizeof(text),"%02u:%02u:%02u %d%%",
+             (unsigned)Word(wram,kTimeHours),(unsigned)Word(wram,kTimeMinutes),
+             (unsigned)Word(wram,kTimeSeconds),SmModItemPercent(wram));
+    Panel(pixels,stride,height,left,right,y,first_right,text);
+  }
+  if (show_ammo) {
+    snprintf(text,sizeof(text),"MAX %u/%u/%u",(unsigned)Word(wram,kMissilesMax),
+             (unsigned)Word(wram,kSupersMax),(unsigned)Word(wram,kPowerBombsMax));
+    Panel(pixels,stride,height,left,right,y,show_time ? !first_right : first_right,text);
+  }
 }
 
 static void SmPauseStatsActivate(void) {
-  SmModOverlayRegisterPriority(SmPauseStatsDraw, 20);
-  fprintf(stderr, "[mods] pause time and item percentage\n");
-}
-
-/* ── ammo-totals ─────────────────────────────────────────────────────── */
-
-static void SmAmmoTotalsDraw(uint32_t *pixels, int stride, int width, int height,
-                             int stage_x, const uint8_t *wram) {
-  (void)width;
-  if (!Paused(wram)) return;
-  char text[64];
-  snprintf(text, sizeof(text), "MAX %u/%u/%u",
-           (unsigned)Word(wram, kMissilesMax), (unsigned)Word(wram, kSupersMax),
-           (unsigned)Word(wram, kPowerBombsMax));
-  /* Same lower row as time/items, anchored to the opposite corner. Keep the
-   * native map and L/R control bar free. Ammo order is missiles/supers/PBs. */
-  int right=SmMapFullScreen(wram) ? width-8 : stage_x+248;
-  Panel(pixels, stride, height, right - ((int)strlen(text)*8+6), height - 12, text);
-}
-
-static void SmAmmoTotalsActivate(void) {
-  SmModOverlayRegisterPriority(SmAmmoTotalsDraw, 20);
-  fprintf(stderr, "[mods] pause ammo capacity\n");
+  SmModValue option;
+  const char *mode=SmModOption(&option,PACKAGE,"pause-stats","readouts","both");
+  show_time=strcmp(mode,"ammo")!=0;
+  show_ammo=strcmp(mode,"time")!=0;
+  first_right=!strcmp(SmModOption(&option,PACKAGE,"pause-stats","side","left"),"right");
+  SmModOverlayRegisterPriority(SmPauseStatsDraw,20);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_hud_plugins) {
-  snes_mod_register_presentation_plugin("super-metroid.map-hud.pause-stats",
-                                        SmPauseStatsActivate);
-  snes_mod_register_presentation_plugin("super-metroid.map-hud.ammo-totals",
-                                        SmAmmoTotalsActivate);
+  snes_mod_register_presentation_plugin("super-metroid.map-hud.pause-stats",SmPauseStatsActivate);
 }

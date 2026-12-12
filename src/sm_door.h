@@ -11,7 +11,9 @@ static inline bool SmDoorHasArrivalCap(unsigned direction) {
 }
 static inline unsigned SmDoorWord(const uint8_t *p) { return p[0] | p[1]<<8; }
 static inline bool SmDoorHeader(unsigned h) {
-  return h==0xc83e || (h>=0xc842 && h<=0xc8b4 && !((h-0xc842)%6)) ||
+  /* The Bomb Torizo hatch has its own wait-for-Bombs closing list and
+   * boss-bit pre-instruction. It uses the same primary/closing header layout. */
+  return h==0xbaf4 || h==0xc83e || (h>=0xc842 && h<=0xc8b4 && !((h-0xc842)%6)) ||
       (h>=0xc8ba && h<=0xc8c6 && !((h-0xc8ba)%4));
 }
 static inline unsigned SmDoorPhase(SmWorldRead read,void *context,const uint8_t *ram,unsigned x,unsigned y) {
@@ -20,6 +22,10 @@ static inline unsigned SmDoorPhase(SmWorldRead read,void *context,const uint8_t 
   unsigned block=2*(y*w+x);
   for (unsigned i=0; i<40; ++i) if (SmDoorWord(ram+0x1c87+2*i)==block) {
     unsigned header=SmDoorWord(ram+0x1c37+2*i);
+    if (header==0xbaf4) {
+      unsigned instruction=SmDoorWord(ram+0x1d27+2*i);
+      if (instruction>=0xba4c && instruction<0xba7f) return SM_DOOR_CLOSING;
+    }
     if (header>=0xc8ba && header<=0xc8c6 && !((header-0xc8ba)%4)) return SM_DOOR_CLOSING;
     if (header>=0xc842 && header<=0xc8b4 && !((header-0xc842)%6)) {
       uint32_t p=0x840000u+header;

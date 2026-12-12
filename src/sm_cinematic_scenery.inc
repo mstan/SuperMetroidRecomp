@@ -73,7 +73,7 @@ static bool scenery_native_frame(const uint8_t *ram) {
   /* Flashbacks have staged actors just offscreen. The Ceres encounter is a
    * composed reveal; save rooms and ordinary small rooms retain widescreen. */
   return (read16(ram,0x998)==30 && !cinematic_space_scene(ram)) ||
-      (read16(ram,0x79b)==0xe0b5 && foreground_room_visible(ram));
+      (read16(ram,0x79b)==0xe0b5 && read16(ram,0x93f)<2 && foreground_room_visible(ram));
 }
 static void scenery_frame_row(uint32_t *row,SmViewport view) {
   memset(row,0,(size_t)view.extra*sizeof(*row));

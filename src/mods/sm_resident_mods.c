@@ -10,9 +10,7 @@ void SmDifficultyResidentInstruction(Interp816 *cpu,uint8_t ram[0x20000]);
 static void ResidentMods(Interp816 *c,uint8_t ram[0x20000]) {
   uint32_t pc=((uint32_t)(c->k&127)<<16)|c->pc;
   if (pc==0x0484ad) {
-    CpuState cpu={0};cpu.ram=ram;cpu.A=c->a;cpu.Y=c->y;
-    cpu.m_flag=c->mf;cpu.x_flag=c->xf;
-    SmItemLayoutHeaderHook(&cpu,pc);c->a=cpu.A;
+    SmItemLayoutEntry(c,ram);
   } else if (pc==0x20a07a && SmCombatSpinHazardsActive() && SmSpinProtectsFireGeyser(ram)) {
     c->pc=0xa0b7;
   }

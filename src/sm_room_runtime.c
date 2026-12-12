@@ -263,7 +263,8 @@ static void clear_stale_gate_owners(const uint8_t *source,uint8_t *ram) {
       ram[0x1aff+2*i]=ram[0x1b00+2*i]=255;
 }
 static bool scenic_plm(unsigned header) {
-  return SmDoorHeader(header) || item_plm(header) || gate_plm(header);
+  /* The Bomb Torizo encounter owns this lock only after entry. */
+  return (SmDoorHeader(header) && header!=0xbaf4) || item_plm(header) || gate_plm(header);
 }
 static bool initialize_doors(SmRoomRuntime *r,uint16_t state) {
   unsigned cursor=(unsigned)rom_long(r,0x8f0014u+state)&65535;
@@ -527,6 +528,29 @@ bool SmRoomRuntimeStepVisible(SmRoomRuntime *r,int samus_x,int samus_y,int camer
   bool ok=step_visible(r,samus_x,samus_y,camera_x,camera_y,extra);
   r->view_extra=previous;return ok;
 }
+/* The shaft hatch enqueues Mode 7 map writes every frame. A resident
+ * has no NMI to consume them. Without a drain a later transfer
+ * overwrites the ordinary VRAM tail at $0330 with a map address.
+ * Mirror the low/high byte, unit-increment transfers used by the shaft. */
+static bool shaft_transfers(SmRoomRuntime *r) {
+  unsigned tail=word(r->ram+0x334);
+  if (!tail || word(r->ram+0x79b)!=0xdf45) return true;
+  if (tail>0x60 || tail%9) { fail(r,"invalid shaft transfer queue",tail);return false; }
+  for (unsigned i=0;i<tail;i+=9) {
+    const uint8_t *q=r->ram+0x2d0+i;
+    unsigned bytes=word(q+4),dst=word(q+6),src=word(q+1);
+    if ((q[0]!=0x80 && q[0]!=0xc0) || (q[8]&0x7f) || !bytes) {
+      fail(r,"unsupported shaft transfer",q[0]);return false;
+    }
+    unsigned high=(q[0]>>6)&1;
+    for (unsigned j=0;j<bytes;++j) {
+      unsigned target=(dst+((q[8]>>7)==high ? j : 0))&0x7fff;
+      r->vram[2*target+high]=read_bus(r,((unsigned)q[3]<<16)|((src+j)&65535));
+    }
+  }
+  put(r,0x334,0);put(r,0x2d0,0);
+  return true;
+}
 static bool step_plms(SmRoomRuntime *r,bool items) {
   if (!r || r->error[0]) return false;
   uint16_t pre[40]={0},timer[40]={0}; bool suspended[40]={0},present=false;
@@ -565,7 +589,7 @@ static bool step_plms(SmRoomRuntime *r,bool items) {
 bool SmRoomRuntimeStepDoors(SmRoomRuntime *r) {
   /* Keep native player-dependent door logic, while item scenery can never
    * claim a pickup before the player actually enters its room. */
-  return step_plms(r,false) && step_plms(r,true);
+  return r && shaft_transfers(r) && step_plms(r,false) && step_plms(r,true);
 }
 bool SmRoomRuntimeDoorShot(SmRoomRuntime *r,unsigned x,unsigned y,uint16_t type) {
   if (!r || r->error[0] || x>=word(r->ram+0x7a5) || y>=word(r->ram+0x7a7)) return false;

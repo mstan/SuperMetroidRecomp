@@ -3,6 +3,7 @@
 #include "sm_door.h"
 #include "sm_activity.h"
 #include "mods/sm_item_pickup_plugin.h"
+#include "mods/sm_item_layout_plugin.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
 #include "snes/interp816.h"
@@ -64,6 +65,7 @@ static bool entry_call(EntryBus *b,uint32_t address,unsigned frame) {
     if (c->pc==0xff00) { if (c->sp==top) return true; break; }
     if (c->waiting || c->stopped || c->sp>top || c->sp<0x1f50 ||
         ((c->k&127)==0 && (c->pc==0x8338 || c->pc==0x8343))) break;
+    if (c->pc==0x84ad && (c->k&127)==4) SmItemLayoutEntry(c,g_ram);
     interp816_runOpcode(c);
   }
   fprintf(stderr,"[sm-seamless] entry $%06X did not return: $%02X:%04X S=%04X\n",
@@ -298,6 +300,16 @@ bool SmSeamlessDoor(uint32_t *inputs) {
      * entire screen when the continuous camera is rebased. */
     put(0x590,0); memset(g_ram+0x570,0,32);
     for (unsigned i=0; i<128; ++i) put(0x370+4*i,0xf000);
+    /* The countdown precedes all room actors in OAM. Keep this one
+     * screen-space group during handoff. Running the timer again here
+     * would consume an extra tick. */
+    if (word(previous+0x79f)==6 && word(g_ram+0x79f)==6 && word(previous+0x943) &&
+        word(previous+0x372)==0x3bf8 && word(previous+0x382)==0x3bf4) {
+      memcpy(g_ram+0x370,previous+0x370,17*4);
+      memcpy(g_ram+0x570,previous+0x570,4);
+      g_ram[0x574]=previous[0x574]&3;
+      put(0x590,17*4);
+    }
     ok=entry_call(&b,0xa0884d,3) && entry_call(&b,0x82dfc7,2);
     if (ok && word(g_ram+0x79b)==0xdf45 && word(g_ram+0x7df)==0xe51f &&
         (g_ram[0x56]&7)==7 && word(g_ram+0x783)) {
