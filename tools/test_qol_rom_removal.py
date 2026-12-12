@@ -33,7 +33,7 @@ STOCK_TRACE = ("66976992eb0baea5b7c6696cd6f8e0def597797cb8880497204a58ac93cfc947
                "63bf723ed7e919aad7df7cac4004ecff2b4943f94d1626cf77e110b2881cced5")
 
 
-def state(features, shared_resources=None):
+def state(features, shared_resources=None, preserve_defaults=False):
     catalog = {}
     for path in sorted((SOURCE / "mods/preloaded/packages").glob("*/1.0.0/manifest.toml")):
         package = tomllib.loads(path.read_text(encoding="utf8"))
@@ -45,9 +45,11 @@ def state(features, shared_resources=None):
     for package in sorted({f.split("/")[0] for f in catalog}):
         version = next(version for name, version in catalog.items() if name.startswith(package + "/"))
         lines += [f'[[package]]\nid = "{package}"\nversion = "{version}"\n']
-    # Explicitly disable unselected features, including correctness fixes
-    # whose normal user-facing defaults may be enabled.
+    # Isolated feature tests disable unselected defaults. Owner review may
+    # preserve normal defaults and override only the requested features.
     for feature in sorted(catalog):
+        if preserve_defaults and feature not in selected:
+            continue
         package, name = feature.split("/")
         enabled = "true" if feature in selected else "false"
         options = selected.get(feature, "")

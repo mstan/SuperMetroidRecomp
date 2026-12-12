@@ -12,6 +12,14 @@ void SmRoomPreviewPrepare(const uint8_t ram[0x20000], int left, int top,
                            int right, int bottom);
 bool SmRoomPreviewPixel(int x, int y, uint16_t *color);
 bool SmRoomPreviewPixelAt(int x, int y, int camera_x, int camera_y, uint16_t *color);
+/* A scenery-only doorway sample. Mirror the active cap's actual animation
+ * into its paired arrival face; no resident simulation or guest writes. */
+bool SmRoomPreviewDoorPixelAt(unsigned index,int x,int y,int camera_x,int camera_y,
+    const uint16_t cap[4],const uint8_t ram[0x20000],uint16_t *color,unsigned *priority);
+/* Water shared by the two Crateria doorway scenes: original FX header,
+ * palette and tide, with the active water animation's tile data. */
+bool SmRoomPreviewWaterPixelAt(unsigned index,int x,int y,const uint8_t ram[0x20000],
+    const uint16_t vram[0x8000],uint16_t *color);
 unsigned SmRoomPreviewCount(void);
 bool SmRoomPreviewPlacement(unsigned index, SmRoomPlacement *placement);
 const SmWorldRoom *SmRoomPreviewRoom(uint16_t header);

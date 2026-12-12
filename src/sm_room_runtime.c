@@ -309,6 +309,7 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   memset(r->ram+0x370,0,0x400);
   memset(r->ram+0x619,0,0x24);
   put(r,0x330,0); /* never inherit the active machine's pending VRAM requests */
+  put(r,0x334,0);put(r,0x2d0,0); /* Mode7 requests have the same room-local owner */
   r->ram[0x52]=3; r->ram[0x55]=1; r->ram[0x56]=9; r->ram[0x5d]=0; r->ram[0x5e]=4;
   put(r,0x783,0); /* another room's Mode7 doorway cannot own this canvas */
   put(r,0xcadc,0); put(r,0xcade,0);
@@ -447,8 +448,12 @@ static bool load_population(SmRoomRuntime *r) {
   /* An entry-only helper can leave no population to stage its tiles. Keep
    * immutable room scenery available independently of those native scripts. */
   if (!fixed_graphics(r)) return false;
+  if (!call(r,0xa08a9e,3)) return false;
+  /* Enemy initialization can replace its definition's default palette.
+   * Ceres doors choose intact or escape colors here. Publish that completed
+   * target, as the native room loader does after initializing its actors. */
   memcpy(r->ram+0xc000,r->ram+0xc200,512);
-  return call(r,0xa08a9e,3);
+  return true;
 }
 typedef struct EnvironmentPhase { uint8_t actor[64],spawn[64]; } EnvironmentPhase;
 static unsigned environment_phases(const uint8_t ram[0x20000],EnvironmentPhase phase[32]) {

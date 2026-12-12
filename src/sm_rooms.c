@@ -104,6 +104,11 @@ static bool mirror_doors(uint8_t active[0x20000]) {
         DoorLink current={out->definition,reverse->definition,(uint16_t)a->state,(uint16_t)b->state,
             (uint8_t)(cap_a ? SmDoorPhase(read_rom,NULL,a->ram,ax,ay) : SM_DOOR_OPEN),
             (uint8_t)(cap_b ? SmDoorPhase(read_rom,NULL,b->ram,bx,by) : SM_DOOR_OPEN),{0,0}};
+        int px=(int16_t)word(active+0xaf6),py=(int16_t)word(active+0xafa);
+        if (SmDoorBlockedBack(read_rom,NULL,a->ram,px-a->x,py-a->y,ax,ay) ||
+            SmDoorBlockedBack(read_rom,NULL,b->ram,px-b->x,py-b->y,bx,by)) {
+          next[next_count++]=current;continue;
+        }
         /* Retain the geometric link even for an uncapped entrance. Its
          * constant open phase must not unlock an authored cap on the other
          * side or insert a blue PLM into a placeholder room coordinate. */
@@ -521,6 +526,8 @@ int SmRoomsShotBlock(uint8_t active[0x20000],bool horizontal,uint16_t *index) {
   DoorContext owner;int x,y;bool air=false;
   if (sample_room(active,active,0,0,bx,by,entity,&owner,&x,&y,&air)) {
     if (air) return 0;
+    if (SmDoorBlockedBack(read_rom,NULL,owner.ram,(int16_t)word(active+0xaf6)-owner.x,
+        (int16_t)word(active+0xafa)-owner.y,(unsigned)x,(unsigned)y)) return 1;
     if (!owner.runtime) { *index=(uint16_t)(2*(y*(int)word(active+0x7a5)+x));return -1; }
     ShotOrigin origin={owner.x,owner.y};
     return SmRoomRuntimeShot(owner.runtime,active,owner.x,owner.y,x,y,horizontal,resident_shot_air,&origin);
