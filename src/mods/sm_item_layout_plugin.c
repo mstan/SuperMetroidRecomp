@@ -3,6 +3,7 @@
  * abilities, so an existing stock file keeps its missing item and a started
  * swap remains coherent after the elective feature is switched off. */
 #include "mod_hook.h"
+#include "snes/interp816.h"
 #include "mod_runtime.h"
 #include "sm_mod_support.h"
 #include "sm_item_layout_plugin.h"
@@ -38,6 +39,16 @@ uint32 SmItemLayoutHeaderHook(CpuState *cpu, uint32 pc) {
   if ((!swap_enabled && !swapped_partial) || stock_partial) return 0;
   cpu->A = (uint16_t)(spring ? header + 12 : header - 12);
   return 0;
+}
+
+/* Both the adjacent room and a continuous crossing run SpawnRoomPLM
+ * outside the generated dispatch. Use the same policy in all three paths. */
+void SmItemLayoutEntry(Interp816 *c, uint8_t ram[0x20000]) {
+  CpuState cpu={0};
+  cpu.ram=ram; cpu.A=c->a; cpu.Y=c->y;
+  cpu.m_flag=c->mf; cpu.x_flag=c->xf;
+  SmItemLayoutHeaderHook(&cpu,0x8484ad);
+  c->a=cpu.A;
 }
 
 void SmItemLayoutReset(void) {

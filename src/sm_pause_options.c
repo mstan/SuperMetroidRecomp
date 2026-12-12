@@ -159,7 +159,7 @@ static bool GuestWillUnpauseThisFrame(void) {
 
 /* ── model ────────────────────────────────────────────────────────────── */
 
-static const char kSection[] = "Options";
+static const char kSection[] = "PC Options";
 static const char *g_aspect_choices[SM_ASPECT_COUNT];
 /* Short labels keep the native 256px panel's value column clear. The
  * launcher's longer descriptions refer to these same enum values. */
@@ -182,7 +182,7 @@ static const RecompRuntimeUiItem kItems[] = {
     g_aspect_choices, SM_ASPECT_COUNT, NULL },
   { "connected_rooms", kSection, "Continuous Rooms", "Off keeps the original door transitions.",
     RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
-  { "neighboring_logic", kSection, "Neighbor room gameplay", "Applies when a room loads.",
+  { "neighboring_logic", kSection, "Neighbor gameplay", "Applies when a room loads.",
     RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
   { "door_fade", kSection, "Doorway fade", NULL,
     RECOMP_RUNTIME_UI_CHOICE, 0, SM_DOOR_PRESENT_COUNT - 1, 1,
@@ -325,7 +325,7 @@ static RecompRuntimeUi *Ui(void) {
     g_aspect_choices[i] = SmAspectName((SmAspect)i);
   RecompRuntimeUiConfig config;
   memset(&config, 0, sizeof(config));
-  config.title = "Game options";
+  config.title = "PC Options";
   config.items = kItems;
   config.item_count = sizeof(kItems) / sizeof(kItems[0]);
   if (quit) {
@@ -637,7 +637,7 @@ void SmPauseOptions_GuestTick(void) {
       return;
     }
   } else {
-    /* The tab ring is Map -> Equipment -> Options -> Map (R forward, L back).
+    /* The native Map and Equipment screens each have one unused shoulder.
      * The ROM ignores L on Map and R on Equipment, so these are free. No-pin
      * model: do NOT write menu_index=MapScreen here; let the ROM's own L
      * handler run under the panel so the panel opens over whatever screen the
@@ -715,6 +715,17 @@ static void DimToScreenBrightness(uint32_t *dst, int stride, int width, int heig
   }
 }
 
+/* Name the third tab where the original menu repeats the current page.
+ * Leave its shoulder button and the other destination untouched. */
+void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height) {
+  if (GameState()!=kGameState_Paused || Inidisp()!=15 || width<256 || height<216 ||
+      (menu_index!=kPauseMenu_MapScreen && menu_index!=kPauseMenu_EquipmentScreen)) return;
+  int x=(width-256)/2+(menu_index==kPauseMenu_MapScreen ? 40 : 176);
+  snes_ovl_fill_rect(dst,stride,height,x,200,40,16,COL_BG);
+  SmRomGlyphDraw(dst,stride,width,height,x+12,200,"PC",COL_TITLE,1);
+  SmRomGlyphDraw(dst,stride,width,height,x+4,208,"OPTS",COL_TITLE,1);
+}
+
 static void DrawPanel(uint32_t *dst, int stride, int width, int height);
 
 void SmPauseOptions_Render(uint32_t *dst, int stride, int width, int height) {
@@ -752,12 +763,12 @@ static void DrawPanel(uint32_t *dst, int stride, int width, int height) {
                (const uint16_t *)(g_ram + 0xC608), 32, 3);
 
   /* The window itself: the pause screen's BG2 frame at its native 256x160
-   * footprint (rows 5..24 of the ROM tilemap), with the 12-tile label gap in
-   * the top edge. GAME OPTIONS is exactly 12 small-font cells wide. */
+   * footprint (rows 5..24 of the ROM tilemap), with the centered tab title in
+   * the top pipe. Each letter occupies one 8-pixel cell. */
   SmRomPauseFrameDraw(dst, stride, width, height,
-                      extra, 40, game_width, 160, 10, 12);
+                      extra, 40, game_width, 160, 11, 10);
   SmRomGlyphDraw(dst, stride, width, height,
-                 extra + 10 * 8, 40, "GAME OPTIONS", COL_TITLE, 1);
+                 extra + 11 * 8, 40, "PC OPTIONS", COL_TITLE, 1);
 
   /* Derive the viewport from the selected row. It follows navigation and
    * snapshot cursor restoration without another piece of mutable state.
@@ -774,17 +785,17 @@ static void DrawPanel(uint32_t *dst, int stride, int width, int height) {
       if (!recomp_runtime_ui_view_row(g_ui, i, &row) || !row.item) continue;
       const bool sel = i == selected;
       /* HUD anchoring sits indented under the Widescreen row it depends on. */
-      const int indent = !strcmp(row.item->key, "hud") ? 4 * 8 : 0;
+      const int indent = !strcmp(row.item->key, "hud") ? 8 : 0;
       uint32_t label_col = sel ? COL_SEL : (row.enabled ? COL_TEXT : COL_DIM);
       uint32_t value_col = sel ? COL_ACCENT : (row.enabled ? COL_TEXT : COL_DIM);
       if (sel)
         snes_ovl_fill_rect(dst, stride, height, extra + 14 + indent, row_y - 2,
-                           game_width - 28 - indent, 13, COL_SELBG);
-      snes_ovl_draw_text(dst, stride, height, extra + 22 + indent, row_y,
+                           game_width - 28 - indent, 12, COL_SELBG);
+      snes_ovl_draw_text(dst, stride, height, extra + 18 + indent, row_y,
                          row.label, label_col, 1);
       if (row.item->type != RECOMP_RUNTIME_UI_ACTION && row.value[0])
         snes_ovl_draw_text(dst, stride, height,
-                           extra + game_width - 22 - indent - TextLen(row.value) * 8, row_y,
+                           extra + game_width - 18 - TextLen(row.value) * 8, row_y,
                            row.value, value_col, 1);
     }
   }

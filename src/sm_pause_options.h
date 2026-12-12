@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * Options -- the third pause-menu tab (Map, Equipment, Options).
+ * PC Options is the third pause-menu tab after Map and Equipment.
  *
  * Super Metroid's pause menu has room for exactly two tabs. Its L/R handler
  * hard-codes the Map<->Equipment pair, and its text is pre-composed tilemap
@@ -69,6 +69,7 @@ void SmPauseOptions_SyncToGuest(void);
 
 /* Whether to composite the panel over this frame. */
 bool SmPauseOptions_Visible(void);
+void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height);
 
 /* Composite the panel over an ARGB8888 frame, dimmed with the screen's
  * current brightness. stride is in pixels. */

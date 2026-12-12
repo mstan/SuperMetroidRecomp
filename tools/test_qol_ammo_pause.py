@@ -11,7 +11,7 @@ def main():
     rows={}
     for mode in ('off','on'):
         game=Session(a.exe,a.rom,a.out/mode,capture_profile=False,
-                     features=[] if mode=='off' else ['super-metroid.map-hud/ammo-totals'])
+                     features=[] if mode=='off' else ['super-metroid.map-hud/pause-stats:readouts=ammo'])
         try:
             game.boot();game.land()
             for address,value in ((0x9c6,5),(0x9c8,99),(0x9ca,2),(0x9cc,30),(0x9ce,1),(0x9d0,20)):

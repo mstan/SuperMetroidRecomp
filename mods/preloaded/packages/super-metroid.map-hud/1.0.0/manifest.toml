@@ -16,33 +16,49 @@ rom_sha256 = "12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72"
 
 [[feature]]
 id = "pause-stats"
-name = "Play time and item percentage"
+name = "Pause readouts"
 author = "PHOSPHOTiDYL (pause counters); Redux: ShadowOne333"
 source_name = "Super Metroid Redux (ShadowOne333)"
 source_url = "https://www.romhacking.net/hacks/4963/"
-description = "The pause screens show your play time and item collection percentage. Inspired by Super Metroid Redux (counters by PHOSPHOTiDYL)."
+description = "Show play time and item completion, maximum ammo, or both inside the pause frame."
 group = "HUD"
 default_enabled = false
 presentation_only = true
+
+[[option]]
+feature = "pause-stats"
+id = "readouts"
+label = "Show"
+description = "Ammo lists maximum missiles, super missiles and power bombs in that order."
+type = "choice"
+default = "both"
+[[option.choice]]
+value = "both"
+label = "Both"
+[[option.choice]]
+value = "time"
+label = "Time and completion"
+[[option.choice]]
+value = "ammo"
+label = "Maximum ammo"
+
+[[option]]
+feature = "pause-stats"
+id = "side"
+label = "Position"
+description = "Choose a corner. When both are on, time and completion go here and ammo goes opposite."
+type = "choice"
+default = "left"
+[[option.choice]]
+value = "left"
+label = "Top left"
+[[option.choice]]
+value = "right"
+label = "Top right"
 
 [[plugin]]
 feature = "pause-stats"
 id = "super-metroid.map-hud.pause-stats"
-
-[[feature]]
-id = "ammo-totals"
-name = "Pause ammo capacity"
-author = "SuperMetroidRecomp contributors (native implementation; tester request)"
-source_name = "Native ammo-totals implementation"
-source_url = "https://github.com/mstan/SuperMetroidRecomp/blob/feat/super-metroid-enhancements/src/mods/sm_hud_plugins.c"
-description = "Shows maximum missile, super missile and power bomb capacity on pause screens."
-group = "HUD"
-default_enabled = false
-presentation_only = true
-
-[[plugin]]
-feature = "ammo-totals"
-id = "super-metroid.map-hud.ammo-totals"
 
 [[feature]]
 id = "laser-sight"

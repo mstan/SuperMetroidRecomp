@@ -209,7 +209,7 @@ name = "Quit to file select"
 author = "SuperMetroidRecomp contributors (native implementation; tester request)"
 source_name = "Native quit-to-file-select implementation"
 source_url = "https://github.com/mstan/SuperMetroidRecomp/blob/feat/super-metroid-enhancements/src/mods/sm_return_to_title_plugin.c"
-description = "Adds Quit to file select to the pause menu's Options tab. Returns through the normal title flow without changing your saved progress."
+description = "Adds Quit to file select to the pause menu's PC Options tab. Returns through the normal title flow without changing your saved progress."
 group = "Pacing"
 default_enabled = false
 

@@ -271,6 +271,8 @@ static int SmDrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field,
   }
   if (drew)
     g_sm_door_visual_drawn = SmRendererApplyDoorPresentation(g_sm_output, g_sm_viewport, alpha);
+  if (!overlay)
+    SmPauseOptions_DrawTab(g_sm_output,frame_w,frame_w,frame_h);
   if (mod_overlay)
     SmModOverlayRender(g_sm_output, frame_w, frame_w, frame_h, g_sm_viewport.extra);
   if (overlay)

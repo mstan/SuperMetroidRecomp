@@ -136,7 +136,16 @@ static bool mirror_doors(uint8_t active[0x20000]) {
            * its paired entrance. Retain the link and its observed phases;
            * finish_door_arrival restores the authored cap after clearance. */
           bool deferred=closing && arrival_closure_deferred(target,x,y);
-          if (needs && !deferred && !door_change(target,x,y,orientation,closing)) return false;
+          /* A shot on the far face must never replace the active encounter's
+           * special lock. Its own script waits for Bombs, then the boss bit. */
+          bool encounter=false;
+          if (!target->runtime && target->room==0x9804 && !closing) {
+            unsigned block=2*(y*word(target->ram+0x7a5)+x);
+            for (unsigned k=0;k<40;++k)
+              if (word(target->ram+0x1c37+2*k)==0xbaf4 && word(target->ram+0x1c87+2*k)==block)
+                encounter=true;
+          }
+          if (needs && !deferred && !encounter && !door_change(target,x,y,orientation,closing)) return false;
         }
         current.phase_a=(uint8_t)SmDoorPhase(read_rom,NULL,a->ram,ax,ay);
         current.phase_b=(uint8_t)SmDoorPhase(read_rom,NULL,b->ram,bx,by);
