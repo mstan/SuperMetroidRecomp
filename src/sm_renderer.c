@@ -394,11 +394,37 @@ static bool samus_cannon_piece(const SmSourceFrame *f, unsigned position,
   int y = (int16_t)(uint16_t)(read16(ram, 0xafa) - read16(ram, 0x915) - params[4] + (int8_t)offset[1]);
   return x >= 0 && x < 256 && y >= 0 && y < 256 && position == (unsigned)(x | (y << 8));
 }
+/* A moving elevator can carry Samus outside the 8-bit OBJ Y range
+ * before the room fade. Keep the OAM publisher's full position even
+ * when interpolation and neighboring rooms are disabled. */
+static bool elevator_ride(const SmSourceFrame *f) {
+  return f->object_state_valid && read16(f->object_ram,0xa5c)==0xec14 &&
+      read16(f->object_ram,0xe18)!=0 &&
+      gameplay_actor_state(read16(f->object_ram,0x998));
+}
+
 static bool samus_piece(const SmSourceFrame *f, unsigned position,
                         unsigned attr, unsigned high) {
   if (samus_cannon_piece(f, position, attr, high)) return true;
+  const uint8_t *ram=f->object_ram;
+  bool elevator=elevator_ride(f);
+  unsigned pose=read16(ram,0xa1c),frame=read16(ram,0xa96);
+  if (elevator) {
+    if (pose>=253 || frame>=64) return false;
+    /* $90:868D emits the front-facing visor separately from both maps. */
+    if (!pose && attr==0x3821 && !(high&3) &&
+        (position&255)==((read16(ram,0xaf6)-read16(ram,0x911)-7)&255) &&
+        (position>>8)==((read16(ram,0xafa)-read16(ram,0x915)-17)&255)) return true;
+  }
   for (unsigned half = 0; half < 2; ++half) {
-    unsigned index = read16(f->object_ram, 0xac8 + half * 2);
+    unsigned index = read16(ram, 0xac8 + half * 2);
+    if (elevator) {
+      /* $90:8A00 reads pose maps directly. The ordinary animation's
+       * cached $0AC8/$0ACA indices still describe the previous pose. */
+      const uint8_t *entry=rom_bytes(0x92,(half ? 0x945d : 0x9263)+pose*2,2);
+      if (!entry) continue;
+      index=read16(entry,0)+frame;
+    }
     if (index > 0x7fff || (half && !index)) continue;
     const uint8_t *table = rom_bytes(0x92, 0x808d + index * 2, 2);
     if (!table) continue;
@@ -1839,6 +1865,13 @@ static void sprites(const SnesRenderRegisters *p, const SmRasterLine *line, int 
     unsigned high = line->high_oam[slot / 4] >> ((slot % 4) * 2);
     int size = sizes[p->obsel >> 5][(high >> 1) & 1];
     int sprite_y = position >> 8;
+    bool riding=owner==SM_SCENE_SAMUS && elevator_ride(f);
+    if (riding) {
+      /* Recover the signed offset of this verified body piece *before*
+       * interpolation. Only hardware OAM wraps every 256 rows. */
+      int center=(int16_t)read16(f->object_ram,0xafa)-(int16_t)read16(f->object_ram,0x915);
+      sprite_y=center+(int8_t)(sprite_y-center);
+    }
     int x = (position & 255) | ((high & 1) << 8);
     if (x >= 256) x -= 512;
     /* Offscreen OAM is ambiguous until a live ROM-map owner supplies its
@@ -1870,8 +1903,9 @@ static void sprites(const SnesRenderRegisters *p, const SmRasterLine *line, int 
     }
     if (!native_footprint && !recovered) continue;
     /* OBJ evaluation is one hardware line behind BG sampling. */
-    int row = (y - sprite_y) & 255;
-    if (row >= size) continue;
+    int row = y - sprite_y;
+    if (!riding) row &= 255;
+    if (row < 0 || row >= size) continue;
     x += viewport.extra;
     if (attr & 0x8000) row = size - 1 - row;
     unsigned base = (p->obsel & 7) * 8192;
@@ -3328,7 +3362,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       reuse_center=false;
     }
     bool anchor_timer=ceres && viewport.extra && read16(f->ram,0x943) && ceres_timer(l);
-    if (anchor_timer) reuse_center=false;
+    if (anchor_timer || elevator_ride(f)) reuse_center=false;
     SmViewport object_view=viewport;
     int object_y=y;
     if ((mode==1 || mode==7) && y>=32 && !hud_tail) { object_view.extra-=camera_dx; object_y+=camera_dy; }
