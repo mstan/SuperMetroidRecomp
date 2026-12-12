@@ -3346,7 +3346,9 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     world_objects(viewport,y,matte_x,matte_y,(mode==1 || mode==7) && !hud_tail ? row_rooms : NULL,
         old_rooms,alpha,read16(f->ram,0x93f)<=2,foreign_objects,foreign_owners);
     bool reuse_center = false;
-    bool hatch_line=mode==1 && y>=32 && !hud_tail &&
+    /* BG1 can resume underneath the last HUD line, before scanline 32.
+     * Match background_pixel even on those first visible rows. */
+    bool hatch_line=mode==1 && (enabled&1) && background_lines[0].room &&
         scenery_hatch_line(f->ram,matte_y+y+1);
 #if SM_NATIVE_RASTER && SM_NATIVE_CENTER_REUSE
     bool foreign_center=false;
