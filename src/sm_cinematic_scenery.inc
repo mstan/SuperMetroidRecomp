@@ -69,6 +69,51 @@ static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport 
     row[x+view.extra]=row[source+view.extra];
   }
 }
+/* Keep all interactive content on its original pixel grid. Only extend
+ * the lab's outer structure, the menu star field and the map backdrop.
+ * Using the live row keeps title flicker and palette fades in phase. */
+static void menu_sides(uint32_t *row,SmViewport view,const uint8_t *ram,int y,
+                       const SnesRenderRegisters *p,unsigned frame) {
+  unsigned state=read16(ram,0x998);
+  if (!view.extra || state<1 || state>5 || (p->inidisp&128) || !(p->inidisp&15)) return;
+  bool planet=state==5 && !read16(ram,0x79b);
+  const uint32_t *center=row+view.extra;
+  for (int side=0;side<2;++side) {
+    for (int i=0;i<view.extra;++i) {
+      int x=side ? view.extra+256+i : view.extra-1-i;
+      if (state==1) {
+        /* The lab supports and deck repeat in eight-pixel bays. Stay
+         * outside the logo, the specimen and the copyright line. */
+        int span=y<80 ? 16 : y>=192 ? 8 : 24;
+        int col=i%span;
+        row[x]=center[side ? 256-span+col : span-1-col];
+        continue;
+      }
+      if (planet) {
+        /* Follow the moving, clipped hex cells through the map zoom.
+         * The first room is loaded before the area panel appears. Do
+         * not mirror that panel's border, map icons or cursor. */
+        int col=i%32;
+        if (col>=16) col=31-col;
+        uint32_t edge=center[side ? 255-col : col];
+        if (edge && y>=24 && y<208) {
+          row[x]=edge;
+          continue;
+        }
+      }
+      /* Fixed coordinates keep stars stationary during window resizing.
+       * Sparse violet glints accompany the planet without duplicating
+       * the file cursor, text or planet itself. */
+      unsigned seed=(unsigned)(i+1+side*521)*0x9e3779b9u+(unsigned)y*0x85ebca6bu;
+      seed=(seed^(seed>>16))*0x7feb352du;
+      seed^=seed>>15;
+      if ((seed&1023)>2) continue;
+      unsigned pulse=((frame>>2)+(seed>>12))&31;
+      unsigned intensity=(10+(pulse<16 ? pulse : 31-pulse))*(p->inidisp&15)/3;
+      row[x]=(intensity<<16)|((intensity/3)<<8)|(intensity*2);
+    }
+  }
+}
 static bool scenery_native_frame(const uint8_t *ram) {
   /* Flashbacks have staged actors just offscreen. The Ceres encounter is a
    * composed reveal; save rooms and ordinary small rooms retain widescreen. */

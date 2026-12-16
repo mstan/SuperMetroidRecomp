@@ -44,6 +44,21 @@ static bool ensure_world(void) {
   if (!attempted) {
     attempted = true;
     ready = image && image_size == 0x300000 && SmWorldLoad(&world,read_byte,NULL);
+    /* Some station exits name a cap in an earlier screen (e.g. $9822).
+     * Normalize only the connected-room copy, and only when the native
+     * arrival screen has a unique physical return to this save station. */
+    for (unsigned i=0; ready && i<world.marker_count; ++i) {
+      const SmWorldMarker *m=&world.markers[i];
+      if (m->kind!=SM_MAP_SAVE) continue;
+      const SmWorldRoom *room=SmWorldFindRoom(&world,m->room);
+      if (!room || room->door_count!=1) continue;
+      SmWorldDoor *exit=&world.doors[room->first_door];
+      unsigned x,y;
+      if (exit->reciprocal && SmWorldDoorHatch(&world,exit,&x,&y)) {
+        exit->arrival_x=(uint8_t)x;
+        exit->arrival_y=(uint8_t)y;
+      }
+    }
   }
   return ready;
 }
@@ -134,6 +149,17 @@ static bool overlaps(int x, int y, int w, int h, int left, int top, int right, i
 }
 void SmRoomPreviewArrivalHatch(const SmWorldDoor *door,unsigned *x,unsigned *y) {
   SmWorldDoorHatch(&world,door,x,y);
+}
+void SmRoomArrivalCap(unsigned definition, unsigned *x, unsigned *y) {
+  unsigned a=0x830000u+definition;
+  *x=read_byte(NULL,a+4); *y=read_byte(NULL,a+5);
+  if ((*x/16==read_byte(NULL,a+6) && *y/16==read_byte(NULL,a+7)) || !ensure_world()) return;
+  for (unsigned i=0; i<world.door_count; ++i) {
+    const SmWorldDoor *d=&world.doors[i];
+    if (d->definition==definition && d->direction>=4) {
+      *x=d->arrival_x; *y=d->arrival_y; return;
+    }
+  }
 }
 static void preview_arrival(const SmWorldDoor *door,int *x,int *y) {
   unsigned cap_x,cap_y; SmRoomPreviewArrivalHatch(door,&cap_x,&cap_y);

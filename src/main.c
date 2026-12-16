@@ -38,6 +38,8 @@
 #include "host_main.h"
 #include "host_clock.h"
 #include "common_rtl.h"
+#include "netplay/snes_netplay.h"
+#include "snes_osd.h"
 #include "common_cpu_infra.h"
 #include "cpu_state.h"
 #include "host_report.h"
@@ -369,7 +371,52 @@ static void SmWriteWramProbe(void) {
   fprintf(g_wram_probe, "\n");
 }
 
+/* An external close (including Stop Game on a handheld) need not reach
+ * desktop shutdown. Publish completed native file writes at the boundary
+ * of the real frame. Bracketing just the guest step excludes loading a
+ * snapshot, and run-ahead has restored the committed frame by this point.
+ * The three files at $70:0010 use two sets of sums and complements. */
+enum { kSmFileSize = 0x65c, kSmBatterySize = 0x2000 };
+static uint8_t sm_before_files[kSmBatterySize];
+static bool sm_observe_save;
+
+static void SmBeforeRunFrame(void) {
+  sm_observe_save = g_sram && g_sram_size == kSmBatterySize &&
+      !snes_netplay_active() && !SnesReplaySessionPlaying();
+  if (sm_observe_save)
+    memcpy(sm_before_files, g_sram, sizeof(sm_before_files));
+}
+
+static unsigned SmBatteryWord(const uint8_t *p) {
+  return p[0] | (unsigned)p[1] << 8;
+}
+
+static void SmCommitNativeSave(void) {
+  if (!sm_observe_save || !g_sram || g_sram_size != kSmBatterySize ||
+      !memcmp(sm_before_files, g_sram, sizeof(sm_before_files))) return;
+  for (unsigned i = 0; i < 3; i++) {
+    unsigned offset = 0x10 + i * kSmFileSize;
+    const uint8_t *header = g_sram + 2 * i;
+    if (!memcmp(g_sram + offset, sm_before_files + offset, kSmFileSize) &&
+        !memcmp(header, sm_before_files + 2 * i, 2) &&
+        !memcmp(header + 0x1ff8, sm_before_files + 2 * i + 0x1ff8, 2)) continue;
+    uint16_t sum = 0;
+    for (unsigned j = 0; j < kSmFileSize; j += 2)
+      sum += SmBatteryWord(g_sram + offset + j);
+    unsigned inverse = sum ^ 0xffffu;
+    if (SmBatteryWord(header) != sum || SmBatteryWord(header + 8) != inverse ||
+        SmBatteryWord(header + 0x1ff0) != sum || SmBatteryWord(header + 0x1ff8) != inverse)
+      continue;
+    if (!RtlTryWriteSram()) {
+      fprintf(stderr, "[saves] Could not persist file %c\n", 'A' + i);
+      snes_osd_push("Could not write save. Check free space and save again.", 6000);
+    }
+    break;
+  }
+}
+
 static void SmAfterRunFrame(const SnesDesktopHostFrameStats *st) {
+  SmCommitNativeSave();
   static int wram_probe_checked;
   if (!wram_probe_checked) {
     wram_probe_checked = 1;
@@ -440,6 +487,7 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .after_config = &SmAfterConfig,
   .on_rom_loaded = &SmOnRomLoaded,
   .on_reset = &SmOnReset,
+  .before_run_frame = &SmBeforeRunFrame,
   .after_run_frame = &SmAfterRunFrame,
   /* Gameplay Diagnostics: the host owns --replay-diagnostic, playback
    * isolation, the audio report, exit status and draining. */

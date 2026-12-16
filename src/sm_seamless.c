@@ -1,5 +1,6 @@
 #include "sm_seamless.h"
 #include "sm_rooms.h"
+#include "sm_room_preview.h"
 #include "sm_door.h"
 #include "sm_activity.h"
 #include "mods/sm_item_pickup_plugin.h"
@@ -154,7 +155,8 @@ bool SmActiveDoorEvent(unsigned x,unsigned y,unsigned orientation,bool closing) 
 }
 static bool open_entrance(EntryBus *b,const uint8_t *definition) {
   if (!SmDoorHasArrivalCap(definition[3])) return true;
-  unsigned block=definition[5]*word(g_ram+0x7a5)+definition[4];
+  unsigned x,y; SmRoomArrivalCap(word(g_ram+0x78d),&x,&y);
+  unsigned block=y*word(g_ram+0x7a5)+x;
   if (block>=word(g_ram+0x7a5)*word(g_ram+0x7a7)) return false;
   /* A valid door-block crossing already passed the outgoing cap. Play the
    * cartridge's blue-cap opening on its paired entrance rather than closing

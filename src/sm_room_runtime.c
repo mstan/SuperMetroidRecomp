@@ -14,7 +14,7 @@ void SmRoomRuntimeSetInstructionHook(SmRoomInstructionHook hook) { instruction_h
 typedef struct PlayerLoan {
   uint8_t player[PLAYER_VIEW_BYTES],input[24],timers[4];
   uint8_t blast[10];
-  uint16_t grapple[3];
+  uint16_t grapple[3], flare;
   bool active,commit;
 } PlayerLoan;
 struct SmRoomRuntime {
@@ -66,6 +66,7 @@ static void player_end(SmRoomRuntime *r,bool success) {
   memcpy(r->ram+PLAYER_VIEW,loan->player,PLAYER_VIEW_BYTES);
   memcpy(r->ram+0x8b,loan->input,24);memcpy(r->ram+0x18a8,loan->timers,4);
   memcpy(r->ram+0xce2,loan->blast,sizeof(loan->blast));
+  put(r,0xcd0,loan->flare);
   put(r,0xd08,loan->grapple[0]);put(r,0xd0c,loan->grapple[1]);put(r,0xd32,loan->grapple[2]);
   loan->active=false;
 }
@@ -75,6 +76,10 @@ static void player_begin(SmRoomRuntime *r,bool eligible) {
   memcpy(loan->player,r->ram+PLAYER_VIEW,PLAYER_VIEW_BYTES);
   memcpy(loan->input,r->ram+0x8b,24);memcpy(loan->timers,r->ram+0x18a8,4);
   memcpy(loan->blast,r->ram+0xce2,sizeof(loan->blast));
+  /* Charge is outside PLAYER_VIEW. Only pickups with a live, reachable
+   * player may follow it through the open connection. */
+  loan->flare=(uint16_t)word(r->ram+0xcd0);
+  put(r,0xcd0,eligible ? (int)word(r->live_player+0xcd0) : 0);
   loan->grapple[0]=(uint16_t)word(r->ram+0xd08);loan->grapple[1]=(uint16_t)word(r->ram+0xd0c);
   loan->grapple[2]=(uint16_t)word(r->ram+0xd32);
   memcpy(r->ram+PLAYER_VIEW,r->live_player+PLAYER_VIEW,PLAYER_VIEW_BYTES);
