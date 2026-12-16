@@ -333,7 +333,7 @@ static bool gameplay_actor_state(unsigned state) {
 }
 static bool foreground_room_visible(const uint8_t *ram) {
   unsigned state=read16(ram,0x998),phase=read16(ram,0x99c);
-  return state==8 || state==12 || state==18 || state==9 || state==10 ||
+  return state==7 || state==8 || state==12 || state==18 || state==9 || state==10 ||
       (state==11 && (phase<=0xe2db || phase>=0xe6a2));
 }
 bool SmRendererPowerBombWidths(const uint8_t profile[160], unsigned radius,
@@ -1754,6 +1754,18 @@ static bool grapple_flare_pose(const SmSourceFrame *f, SmProjectilePose *pose) {
 }
 #include "sm_scene.inc"
 
+/* The sprite raster and its sight must use the same doorway camera,
+ * including the decay after a room changes ownership. */
+static void room_camera_offset(const SmRoomScene *rooms, const SmRoomScene *old,
+                               double alpha, int *x, int *y) {
+  *x = rooms && rooms->seamless ? rooms->camera_dx : 0;
+  *y = rooms && rooms->seamless ? rooms->camera_dy : 0;
+  if (old && rooms && old->root == rooms->root && alpha < 1) {
+    *x = lerp_pixel(old->camera_dx, *x, alpha);
+    *y = lerp_pixel(old->camera_dy, *y, alpha);
+  }
+}
+
 static void player_from_ram(const uint8_t *ram, SmPlayerView *player) {
   int x = (int16_t)(uint16_t)(read16(ram, 0xaf6) - read16(ram, 0x911));
   int y = (int16_t)(uint16_t)(read16(ram, 0xafa) - read16(ram, 0x915));
@@ -1783,6 +1795,13 @@ bool SmRendererGetPlayer(double alpha, SmPlayerView *player) {
     player->camera_x = lerp_pixel((int16_t)read16(previous->object_ram, 0x911), player->camera_x, alpha);
     player->camera_y = lerp_pixel((int16_t)read16(previous->object_ram, 0x915), player->camera_y, alpha);
   }
+  const SmRoomScene *rooms = f->rooms && (f->rooms->native ||
+      f->rooms->root == read16(f->ram, 0x79b)) ? f->rooms : NULL;
+  room_camera_offset(rooms, previous ? previous->rooms : NULL, alpha, &dx, &dy);
+  player->x -= dx;
+  player->y -= dy;
+  player->camera_x += dx;
+  player->camera_y += dy;
   return true;
 }
 
@@ -2310,6 +2329,31 @@ static void ceres_haze_margin(SmViewport view, int y, int cx, int cy,
   }
 }
 
+/* During Phantoon's dissolution the additive BG2 wave is displaced by
+ * HDMA independently on every scanline. It spans the wall and the next
+ * room, so apply it after their terrain has been composed. Sample the
+ * actual 512-pixel tilemap once, without wrapping into a second copy. */
+static void phantoon_wave(SmViewport view,int y,const SmBackgroundLine *wave,
+    const SnesRenderRegisters *p,const SmRasterLine *line,const uint8_t brightness[32],
+    uint32_t *row) {
+  if (y<32 || !(p->screenEnabled[1]&2) || !(p->cgwsel&2) ||
+      (p->cgadsub&0xc1)!=1 || !(wave->sc&1)) return;
+  for (int sx=0;sx<view.width;++sx) {
+    int x=sx-view.extra;
+    if ((unsigned)x<256 || x < -128 || x>=384) continue;
+    uint16_t pixel=background_pixel(wave,line->vram,x,y+1,false);
+    if (!pixel) continue;
+    unsigned c=line->palette[pixel&255];
+    uint32_t result=0;
+    for (int channel=0;channel<3;++channel) {
+      int shift=16-channel*8;
+      unsigned sum=((row[sx]>>shift)&255)+brightness[(c>>(5*channel))&31];
+      result|=(sum>brightness[31] ? brightness[31] : sum)<<shift;
+    }
+    row[sx]=result;
+  }
+}
+
 static void room_colour_math(SnesRenderRegisters *p, const uint8_t *ram,
     const SnesRenderRegisters *ceres_haze) {
   if (ceres_haze && read16(ram,0x79f)==6) {
@@ -2424,7 +2468,10 @@ static SmForegroundStyle foreground_style(const uint8_t *ram) {
   /* Climb's solid side padding continues the metal shaft wall, including
    * its alternating structural bands, rather than meeting a dark matte. */
   if (read16(ram,0x79b)==0x96ba) return SM_FOREGROUND_TECH;
-  if (tileset==25) return SM_FOREGROUND_SAVE;
+  /* Save, map, energy and missile stations share these stone courses.
+   * Powered and dark Wrecked Ship stations can use different sets. */
+  if (tileset==25 || tileset==21 || tileset==23 || tileset==24)
+    return SM_FOREGROUND_SAVE;
   if (read16(ram,0x79f)==3 || tileset==4 || tileset==5) return SM_FOREGROUND_SHIP;
   if (read16(ram,0x79f)==6 || tileset>=20) return SM_FOREGROUND_TECH;
   return SM_FOREGROUND_MATTE;
@@ -2484,17 +2531,21 @@ static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsig
   if (*block && foreground_patterns[owner] && by>=0 && by<h) {
     *block=foreground_patterns[owner];*texture=true;
   }
-  if (*block && foreground_styles[owner]==SM_FOREGROUND_SAVE && w==16 && h==16 &&
+  if (foreground_styles[owner]==SM_FOREGROUND_SAVE && w==16 && h==16 &&
       (bx<0 || bx>=w) && by>=0 && by<h) {
-    /* Continue the three-column stone courses from the far right of the
-     * save room. Skip the cap, passage and floor lip, even when the door
-     * is open. Stagger successive courses to avoid vertical seams. */
+    /* Never source a course from the doorway. Its live cap, passage and
+     * lip can occupy either side, even while the station is operating.
+     * Neighbouring authored pixels have already taken precedence. */
     int row=by<6 ? by : by==6 ? 1 : 11+(by-7)%5;
     int depth=bx<0 ? -bx-1 : bx-w;
-    int col=15-(depth+row/2)%3;
-    unsigned stone=read16(ram,0x10002+2*(16*row+col));
-    if ((stone>>12)==8 && !foreground_padding(ram,stone)) {
-      *block=stone^(bx<0 ? 0x400 : 0); *texture=true;
+    bool entrance_left=(read16(ram,0x10002+2*16*8)>>12)==9;
+    for (int j=0;j<3;++j) {
+      int col=(depth+row/2+j)%3;
+      if (!entrance_left) col=15-col;
+      unsigned stone=read16(ram,0x10002+2*(16*row+col));
+      if ((stone>>12)!=8 || foreground_padding(ram,stone)) continue;
+      *block=stone^((bx<0)!=entrance_left ? 0x400 : 0);
+      *texture=true; break;
     }
   }
   return *block!=0;
@@ -2634,6 +2685,12 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
      * raster IRQ. The hardware mirrors can still contain the HUD's disabled
      * color math while this private room is being simulated. */
     room_colour_math(&p,r,live_haze);
+    /* Phantoon's unpowered room starts with a neutral subscreen. The
+     * corridor's red fixed color survives the private setup until the
+     * first real room IRQ. Do not carry that light through the opening. */
+    if (image->placement.room==0xcd13 && !(r[0xd82b]&1)) {
+      p.cgwsel=2; p.cgadsub=0x33; p.fixedColor=0;
+    }
     unsigned tm=r[0x69] ? r[0x69] : 19,ts=r[0x6b];
     /* Climb and Pit share the same continuous screen-space mist. A fresh
      * resident has no raster IRQ to install that layer's HDMA scroll or
@@ -3038,17 +3095,16 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
   if (framed) hud_anchored=false;
   bool room = room_state(state);
   bool ceres=read16(f->ram,0x79f)==6;
+  unsigned phase=read16(f->ram,0xfb2);
+  bool dissolving=viewport.extra && read16(f->ram,0x79b)==0xcd13 &&
+      (phase==0xda51 || phase==0xda86 || phase==0xdad7);
   unsigned fx_type=read16(f->ram,0x196e);
   /* Connecting Ceres rooms can install the same haze with no FX header. */
   bool ceres_haze=ceres && state==8 && read16(f->ram,0x1986)==0x2c;
   const SmRoomScene *rooms=f->rooms && (f->rooms->native || f->rooms->root==read16(f->ram,0x79b)) ? f->rooms : NULL;
   const SmRoomScene *old_rooms=previous && previous->rooms && rooms && previous->rooms->root==rooms->root ? previous->rooms : NULL;
-  int camera_dx=rooms && rooms->seamless ? rooms->camera_dx : 0;
-  int camera_dy=rooms && rooms->seamless ? rooms->camera_dy : 0;
-  if (old_rooms && alpha<1) {
-    camera_dx=lerp_pixel(old_rooms->camera_dx,camera_dx,alpha);
-    camera_dy=lerp_pixel(old_rooms->camera_dy,camera_dy,alpha);
-  }
+  int camera_dx, camera_dy;
+  room_camera_offset(rooms, old_rooms, alpha, &camera_dx, &camera_dy);
   bool displaced=camera_dx || camera_dy;
   if (rooms) for (unsigned i=0; i<rooms->count; ++i) {
     for (unsigned j=0; j<0x8000; ++j) private_vram[i][j]=(uint16_t)read16(rooms->rooms[i].vram,2*j);
@@ -3247,6 +3303,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       ++render_stats.stock_lines;
       memcpy(out + y * viewport.width + viewport.extra,
              f->stock + y * 256, 256 * sizeof(*out));
+      menu_sides(out+y*viewport.width,viewport,f->ram,y,&scanout,f->number);
       continue;
     }
     ++render_stats.custom_lines;
@@ -3487,6 +3544,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
           objects,object_owners,brightness,preview_colors,row_rooms,out+y*viewport.width);
       if (ceres_haze && !hud_tail) ceres_haze_margin(viewport,y,matte_x,matte_y,&background_lines[0],
           &scanout,l->palette,brightness,out+y*viewport.width);
+      if (dissolving) phantoon_wave(viewport,y,&background_lines[1],&scanout,l,brightness,out+y*viewport.width);
       continue;
     }
 #endif
@@ -3606,6 +3664,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
         objects,object_owners,brightness,preview_colors,row_rooms,out+y*viewport.width);
     if (mode==1 && ceres_haze && !hud_tail) ceres_haze_margin(viewport,y,matte_x,matte_y,&background_lines[0],
         &scanout,l->palette,brightness,out+y*viewport.width);
+    if (mode==1 && dissolving) phantoon_wave(viewport,y,&background_lines[1],&scanout,l,brightness,out+y*viewport.width);
     if (hd_line) {
       memcpy(hd.native, out + y * viewport.width, viewport.width * 4);
       hd_ok &= SnesHdFrameSetLine(hd_frame, (unsigned)y, &hd); hd_rows[y] = true;

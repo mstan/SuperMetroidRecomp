@@ -56,6 +56,7 @@
 
 #include "mod_hook.h"
 #include "sm_room_collision.h"
+#include "sm_shot_view.h"
 #include "sm_door.h"
 #include "sm_rooms.h"
 #include "sm_spin_hazards.h"
@@ -168,29 +169,31 @@ static uint32_t ISqrt(uint32_t v) {
   return r;
 }
 
+void SmCombatAttractPickup(uint8_t *ram, unsigned k) {
+  if (!g.magnet || k >= 36 || (k & 1) ||
+      (int16_t)SmShotWord(ram, kFlare) < (int16_t)g.magnet_charge) return;
+  int32_t dx = (int16_t)(SmShotWord(ram, kSamusX) - SmShotWord(ram, kEprojX + k));
+  int32_t dy = (int16_t)(SmShotWord(ram, kSamusY) - SmShotWord(ram, kEprojY + k));
+  uint32_t dist = ISqrt((uint32_t)(dx * dx) + (uint32_t)(dy * dy));
+  if (!dist) return;
+  int32_t x = (int32_t)((uint32_t)SmShotWord(ram, kEprojX + k) << 16 | SmShotWord(ram, kEprojXSub + k));
+  int32_t y = (int32_t)((uint32_t)SmShotWord(ram, kEprojY + k) << 16 | SmShotWord(ram, kEprojYSub + k));
+  if ((uint64_t)dist << 16 <= g.magnet_step) {
+    x = (int32_t)((uint32_t)SmShotWord(ram, kSamusX) << 16);
+    y = (int32_t)((uint32_t)SmShotWord(ram, kSamusY) << 16);
+  } else {
+    x = (int32_t)((int64_t)x + (int32_t)((int64_t)dx * g.magnet_step / dist));
+    y = (int32_t)((int64_t)y + (int32_t)((int64_t)dy * g.magnet_step / dist));
+  }
+  SmShotPut(ram, kEprojX + k, (uint16_t)((uint32_t)x >> 16));
+  SmShotPut(ram, kEprojXSub + k, (uint16_t)x);
+  SmShotPut(ram, kEprojY + k, (uint16_t)((uint32_t)y >> 16));
+  SmShotPut(ram, kEprojYSub + k, (uint16_t)y);
+}
+
 uint32 SmCombatMagnetHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
-  if (!g.magnet || (int16_t)W(cpu, kFlare) < (int16_t)g.magnet_charge ||
-      W(cpu, kGameState) != 8)
-    return 0;
-  uint16_t k = cpu->X;
-  int32_t dx = (int16_t)(W(cpu, kSamusX) - W(cpu, kEprojX + k));
-  int32_t dy = (int16_t)(W(cpu, kSamusY) - W(cpu, kEprojY + k));
-  uint32_t dist = ISqrt((uint32_t)(dx * dx) + (uint32_t)(dy * dy));
-  if (!dist) return 0;
-  int32_t x = (int32_t)((uint32_t)W(cpu, kEprojX + k) << 16 | W(cpu, kEprojXSub + k));
-  int32_t y = (int32_t)((uint32_t)W(cpu, kEprojY + k) << 16 | W(cpu, kEprojYSub + k));
-  if ((uint64_t)dist << 16 <= g.magnet_step) {
-    x = (int32_t)((uint32_t)W(cpu, kSamusX) << 16);
-    y = (int32_t)((uint32_t)W(cpu, kSamusY) << 16);
-  } else {
-    x += (int32_t)((int64_t)dx * g.magnet_step / dist);
-    y += (int32_t)((int64_t)dy * g.magnet_step / dist);
-  }
-  SetW(cpu, kEprojX + k, (uint16_t)((uint32_t)x >> 16));
-  SetW(cpu, kEprojXSub + k, (uint16_t)x);
-  SetW(cpu, kEprojY + k, (uint16_t)((uint32_t)y >> 16));
-  SetW(cpu, kEprojYSub + k, (uint16_t)y);
+  if (W(cpu, kGameState) == 8) SmCombatAttractPickup(cpu->ram, cpu->X);
   return 0;
 }
 

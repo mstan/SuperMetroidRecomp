@@ -176,8 +176,8 @@ unsigned SmRoomsDoorPhase(uint16_t definition) {
   for (unsigned i=0; i<count; ++i) if (residents[i].placement.room==p.room &&
       residents[i].placement.x==p.x && residents[i].placement.y==p.y) {
     if (!SmDoorHasArrivalCap(read_rom(NULL,0x830003u+definition))) return SM_DOOR_OPEN;
-    return SmDoorPhase(read_rom,NULL,SmRoomRuntimeRam(residents[i].runtime),
-        read_rom(NULL,0x830004u+definition),read_rom(NULL,0x830005u+definition));
+    unsigned x,y; SmRoomArrivalCap(definition,&x,&y);
+    return SmDoorPhase(read_rom,NULL,SmRoomRuntimeRam(residents[i].runtime),x,y);
   }
   return SM_DOOR_SHUT;
 }
@@ -248,7 +248,7 @@ static bool active_door(const uint8_t *ram,const SmWorldDoor *d) {
 static bool interaction_entrance(const uint8_t *ram,unsigned incoming,unsigned phase) {
   if (phase==SM_DOOR_SHUT || phase==SM_DOOR_CLOSING) return false;
   if (!SmDoorHasArrivalCap(read_rom(NULL,0x830003u+incoming))) return true;
-  unsigned x=read_rom(NULL,0x830004u+incoming),y=read_rom(NULL,0x830005u+incoming);
+  unsigned x,y; SmRoomArrivalCap(incoming,&x,&y);
   unsigned w=word(ram+0x7a5),h=word(ram+0x7a7);
   if (x>=w || y>=h) return false;
   /* A blue opening PLM can remain resident while its blocks are already air.
@@ -705,11 +705,16 @@ static int tile_collision(const uint8_t *ram,int x,int y) {
 }
 bool SmRoomsEntryFrameAir(const uint8_t active[0x20000],unsigned slot) {
   if (!seamless || word(active+0x998)!=8 || word(active+0x79b)!=root ||
-      word(active+0x79f)!=6 || (active[0x56]&7)!=7 || slot>=32) return false;
+      word(active+0x79f)!=6 || slot>=32) return false;
   const uint8_t *e=active+0xf78+64*slot;
   /* Parameter4 is the shaft's permanent Mode7 doorway frame. It is solid
    * behind a native arrival; a center-crossing arrival still overlaps it. */
-  if (word(e)!=0xe23f || word(e+60)!=4) return false;
+  if (word(e)!=0xe23f) return false;
+  /* The first corridor's left door starts closed even though the shaft
+   * already admitted this crossing. Let the opening animation finish
+   * without pinning the incoming body against the second collision box. */
+  bool corridor=root==0xdf8d && word(active+0x78d)==0xab4c && word(e+60)==0;
+  if (!corridor && ((active[0x56]&7)!=7 || word(e+60)!=4)) return false;
   unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);
   for (unsigned i=0;i<n;++i) {
     const SmWorldDoor *d=&doors[i];unsigned dir=d->direction&3,nb=0;
@@ -991,7 +996,12 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
    * their presentation state when gameplay resumes. */
   if (game_state>=9 && game_state<=11) { pending_entry=true; transport_door=0; }
   if (!requested_seamless) transport_door=0;
-  if (game_state!=8) return native_root ? publish() : true;
+  /* The first room is already visible during the state-7 fade. Prepare
+   * its adjoining scenery then, without running contacts or advancing
+   * actors while the game is still loading. */
+  bool fading_in=game_state==7 && word(active+0x79b) && word(active+0x7bb) &&
+      word(active+0x7a5) && word(active+0x7a7);
+  if (game_state!=8 && !fading_in) return native_root ? publish() : true;
   unsigned current=word(active+0x79b);
   bool continuous_context=current==root || rebased;
   if ((current!=root || pending_entry) && !rebased) {
@@ -1001,7 +1011,7 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
   if (current!=root || pending_entry) { root=current;logic=requested_logic;seamless=requested_seamless; }
   pending_entry=false;active_world.loaded=1;
   sync_entities(active,active,0,0,&active_world,true);
-  if (word(active+0xa78)) {
+  if (!fading_in && word(active+0xa78)) {
     /* A native time freeze suspends actor motion while door PLMs continue.
      * An active blast still uses the same spatial interaction gate. */
     if (current!=root) return true;
@@ -1081,6 +1091,7 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
     residents[count++]=(Resident){p,runtime,world};
   }
   for (unsigned i=0; i<old_count; ++i) SmRoomRuntimeDestroy(old[i].runtime);
+  if (fading_in) return ok && publish();
   if (!ok || !mirror_doors(active)) return false;
   bool reachable[SM_ROOM_RESIDENTS+1];interaction_rooms(active,reachable);
   for (unsigned i=0; i<count; ++i) {

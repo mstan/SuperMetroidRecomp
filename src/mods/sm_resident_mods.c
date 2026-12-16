@@ -7,10 +7,13 @@
 #include "../sm_room_runtime.h"
 #include "snes/interp816.h"
 void SmDifficultyResidentInstruction(Interp816 *cpu,uint8_t ram[0x20000]);
+void SmCombatAttractPickup(uint8_t *ram, unsigned k);
 static void ResidentMods(Interp816 *c,uint8_t ram[0x20000]) {
   uint32_t pc=((uint32_t)(c->k&127)<<16)|c->pc;
   if (pc==0x0484ad) {
     SmItemLayoutEntry(c,ram);
+  } else if (pc==0x06efe0) {
+    SmCombatAttractPickup(ram,c->x);
   } else if (pc==0x20a07a && SmCombatSpinHazardsActive() && SmSpinProtectsFireGeyser(ram)) {
     c->pc=0xa0b7;
   }
