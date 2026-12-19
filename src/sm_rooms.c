@@ -714,7 +714,11 @@ bool SmRoomsEntryFrameAir(const uint8_t active[0x20000],unsigned slot) {
    * already admitted this crossing. Let the opening animation finish
    * without pinning the incoming body against the second collision box. */
   bool corridor=root==0xdf8d && word(active+0x78d)==0xab4c && word(e+60)==0;
-  if (!corridor && ((active[0x56]&7)!=7 || word(e+60)!=4)) return false;
+  /* The lab lock is a solid actor, not a cap PLM. On slow arrivals
+   * its timer can expire before the player has passed the inner edge. */
+  bool lab=root==0xe0b5 && word(active+0x78d)==0xabac && word(e+60)==3 &&
+      word(active+0x93f)<2;
+  if (!lab && !corridor && ((active[0x56]&7)!=7 || word(e+60)!=4)) return false;
   unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);
   for (unsigned i=0;i<n;++i) {
     const SmWorldDoor *d=&doors[i];unsigned dir=d->direction&3,nb=0;
@@ -870,6 +874,13 @@ static void follow_doorway(const uint8_t *active,unsigned extra) {
     int sx=px-(int16_t)word(active+0x911)-camera_dx;
     int sy=py-(int16_t)word(active+0x915)-camera_dy;
     int left=8+(int)word(active+0xafe)-(int)extra;
+    /* The opening shaft hands off from affine scenery to a tiled hall.
+     * Start following the approach before the player vanishes behind
+     * the frame, instead of doing the entire pan after the handoff. */
+    if (root==0xdf45 && d->definition==0xab4c && !word(active+0x93f) && extra) {
+      camera_dx=px>184 ? px-184 : 0;
+      return;
+    }
     int right=256-left,top=32+(int)word(active+0xb00),bottom=224-(int)word(active+0xb00);
     camera_dx+=sx<left ? sx-left : sx>right ? sx-right : 0;
     camera_dy+=sy<top ? sy-top : sy>bottom ? sy-bottom : 0;

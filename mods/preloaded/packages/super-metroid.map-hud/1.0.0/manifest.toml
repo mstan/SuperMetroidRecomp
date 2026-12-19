@@ -123,9 +123,35 @@ name = "Clear pause map"
 author = "Map inspiration: DC, Scyzer, sylandro, Falcon Zero; Redux: ShadowOne333; optional Zero Mission art: Nintendo R&D1"
 source_name = "Super Metroid Redux (ShadowOne333)"
 source_url = "https://www.romhacking.net/hacks/4963/"
-description = "Door weapon colours and symbols, one-way arrows, station labels and uncollected-item rings on a dense grid. Optional original Zero Mission tiles use your GBA ROM. D-pad scrolls; L/R keep the normal pause tabs. Map reference: Falcon Zero."
+description = "Choose the detailed map or a high-contrast design inspired by Map Randomizer. Hold Select to compare with the original. Use the D-pad to pan. The detailed style supports optional Zero Mission art from your GBA ROM."
 group = "Map"
 default_enabled = false
+
+[[option]]
+feature = "pause-map"
+id = "style"
+label = "Map style"
+type = "choice"
+default = "detailed"
+[[option.choice]]
+value = "detailed"
+label = "Detailed"
+[[option.choice]]
+value = "contrast"
+label = "High contrast"
+
+[[option]]
+feature = "pause-map"
+id = "scroll"
+label = "Scroll past edges"
+type = "choice"
+default = "normal"
+[[option.choice]]
+value = "normal"
+label = "Original bounds"
+[[option.choice]]
+value = "extra"
+label = "One extra cell"
 
 [[plugin]]
 feature = "pause-map"

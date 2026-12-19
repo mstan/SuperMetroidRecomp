@@ -76,16 +76,58 @@ uint32 SmEnemyHealthHook(CpuState *cpu,uint32 pc) {
   return 0;
 }
 uint32 SmProjectileSpeedHook(CpuState *cpu,uint32 pc) {
-  (void)pc;
   if (cpu->m_flag || cpu->X>=20 || (cpu->X&1)) return 0;
   unsigned type=W(cpu,0xc18+cpu->X),kind=type&0xf00,factor=kFactorOne;
   if (!kind && (type&255)<0x20) factor=beam_speed;
   else if (kind==0x100 || kind==0x200) factor=missile_speed;
   int speed=(int16_t)cpu->A;unsigned magnitude=speed<0 ? (unsigned)-speed : (unsigned)speed;
-  /* Do not introduce a new whole-block step. Faster native shots retain
-   * their own speed, acceleration, collision and deletion behavior. */
-  unsigned limit=magnitude>0xf00 ? magnitude : 0xf00;
-  unsigned scaled=Scale(magnitude,factor,limit);
+  if (factor==kFactorOne || !magnitude) return 0;
+  unsigned scaled=Scale(magnitude,factor,0x7fff);
+  if (factor<=20) {
+    /* Keep the original settings and their collision ceiling unchanged. */
+    unsigned limit=magnitude>0xf00 ? magnitude : 0xf00;
+    if (scaled>limit) scaled=limit;
+  } else {
+    /* These hooks run before each axis' native movement and collision
+     * routine. Limit only steps that would pass through a target. Never
+     * change the stored velocity or invoke an impact handler twice. */
+    unsigned at=pc&65535;
+    bool vertical=at==0xa2d7 || at==0xa3f1 || at==0xa4ed;
+    int dir=speed<0 ? -1 : 1;
+    int pos=(int16_t)W(cpu,(vertical?0xb78:0xb64)+cpu->X);
+    int cross=(int16_t)W(cpu,(vertical?0xb64:0xb78)+cpu->X);
+    int radius=W(cpu,(vertical?0xbc8:0xbb4)+cpu->X);
+    int span=W(cpu,(vertical?0xbb4:0xbc8)+cpu->X);
+    int reach=(int)((scaled+255)/256);
+    int w=W(cpu,0x7a5),h=W(cpu,0x7a7);
+    if (reach>=16 && w && h && (unsigned)w*h<=0x3200 && span<=32) {
+      int edge=pos+(dir>0 ? radius-1 : -radius);
+      for (int step=1;step<=reach-15;++step) {
+        int lead=edge+step*dir;
+        if (step!=1 && (lead&15)!=(dir>0 ? 0 : 15)) continue;
+        for (int side=(cross-span)>>4;side<=((cross+span)>>4);++side) {
+          int x=vertical ? side : lead>>4,y=vertical ? lead>>4 : side;
+          if (x<0 || x>=w || y<0 || y>=h || W(cpu,0x10002+2*(y*w+x))>>12) {
+            /* Stop in this tile for the game's BTS, PLM and slope tests. */
+            scaled=(unsigned)(step+14)*256;
+            reach=step+14;
+            break;
+          }
+        }
+      }
+    }
+    for (unsigned e=0xf78;e<0x1778;e+=64) {
+      if (!W(cpu,e) || (W(cpu,e+14)&0x200)) continue;
+      int distance=((int16_t)W(cpu,e+(vertical?6:2))-pos)*dir;
+      int offset=(int16_t)W(cpu,e+(vertical?2:6))-cross;
+      int half=radius+W(cpu,e+(vertical?12:10));
+      int across=span+W(cpu,e+(vertical?10:12));
+      if (distance<=0 || distance>=reach || offset<=-across || offset>=across ||
+          distance+half>reach || half<=0) continue;
+      scaled=(unsigned)distance*256;
+      reach=distance;
+    }
+  }
   SetA(cpu,(uint16_t)(speed<0 ? -(int)scaled : (int)scaled));
   return 0;
 }

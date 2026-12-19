@@ -717,13 +717,19 @@ static void DimToScreenBrightness(uint32_t *dst, int stride, int width, int heig
 
 /* Name the third tab where the original menu repeats the current page.
  * Leave its shoulder button and the other destination untouched. */
+bool SmPauseOptions_TabVisible(void) {
+  return GameState()>=14 && GameState()<=kGameState_UnpausingFadeOut &&
+      !(Inidisp()&128) && (Inidisp()&15);
+}
 void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height) {
-  if (GameState()!=kGameState_Paused || Inidisp()!=15 || width<256 || height<216 ||
-      (menu_index!=kPauseMenu_MapScreen && menu_index!=kPauseMenu_EquipmentScreen)) return;
-  int x=(width-256)/2+(menu_index==kPauseMenu_MapScreen ? 40 : 176);
+  if (!SmPauseOptions_TabVisible() || width<256 || height<216) return;
+  /* The requested page can change before the displayed page fades out.
+   * $0763 follows the loaded screen through both halves of that fade. */
+  int x=(width-256)/2+(g_ram[0x763]==0 ? 40 : 176);
   snes_ovl_fill_rect(dst,stride,height,x,200,40,16,COL_BG);
   SmRomGlyphDraw(dst,stride,width,height,x+12,200,"PC",COL_TITLE,1);
   SmRomGlyphDraw(dst,stride,width,height,x+4,208,"OPTS",COL_TITLE,1);
+  DimToScreenBrightness(dst+200*stride+x,stride,40,16);
 }
 
 static void DrawPanel(uint32_t *dst, int stride, int width, int height);

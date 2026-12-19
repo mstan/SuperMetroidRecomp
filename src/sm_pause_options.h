@@ -69,6 +69,7 @@ void SmPauseOptions_SyncToGuest(void);
 
 /* Whether to composite the panel over this frame. */
 bool SmPauseOptions_Visible(void);
+bool SmPauseOptions_TabVisible(void);
 void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height);
 
 /* Composite the panel over an ARGB8888 frame, dimmed with the screen's

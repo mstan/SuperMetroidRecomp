@@ -56,6 +56,27 @@ static void cinematic_objects(const SmSourceFrame *f,const SmRasterLine *line,
   for (int x=0;x<view.width;++x)
     if (scenery[x] && (!objects[x] || (scenery[x]>>12)>(objects[x]>>12))) objects[x]=scenery[x];
 }
+/* A second depth plane supplies the empty sky behind the evacuation
+ * and approach. Only small stars from the scene's own active maps belong
+ * here. No palette-zero tests on the finished image: even a black pixel
+ * of the planet or ship must occlude this layer. */
+static void cinematic_sky(const SmSourceFrame *f,const SmRasterLine *line,
+    const SnesRenderRegisters *p,int y,SmViewport view,uint16_t *sky) {
+  unsigned phase=read16(f->ram,0x1f51);
+  bool station=phase>=0xc2e4 && phase<=0xc627;
+  bool planet=phase==0xa38f || (phase>=0xc9f9 && phase<=0xcade);
+  if (!station && !planet) return;
+  for (unsigned i=0;i<16;++i) {
+    unsigned map=read16(f->ram,0x1a5d+2*i);
+    if (station ? (map!=0x8fe7 && map!=0x93d1) : !cinematic_star_map(map)) continue;
+    int ox=(int16_t)read16(f->ram,0x1a7d+2*i)-(int16_t)read16(f->ram,0x911)+61;
+    int oy=(int16_t)read16(f->ram,0x1a9d+2*i)-(int16_t)read16(f->ram,0x915);
+    unsigned palette=read16(f->ram,0x1abd+2*i);
+    for (int x=ox%256-256-view.extra/256*256;x<view.width+256;x+=256)
+      enemy_map_tile_range_pixels(line,p,0x8c,map,x,oy+(station ? 31 : 94),palette,0,
+          y,view,sky,true,NULL,station ? 0x1e8 : 8,station ? 0x1ec : 9);
+  }
+}
 static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport view) {
   unsigned phase=read16(ram,0x1f51);
   if (read16(ram,0x998)!=34 || (phase!=0xc79c && phase!=0xc7ca)) return;
@@ -73,7 +94,7 @@ static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport 
  * the lab's outer structure, the menu star field and the map backdrop.
  * Using the live row keeps title flicker and palette fades in phase. */
 static void menu_sides(uint32_t *row,SmViewport view,const uint8_t *ram,int y,
-                       const SnesRenderRegisters *p,unsigned frame) {
+                       const SnesRenderRegisters *p) {
   unsigned state=read16(ram,0x998);
   if (!view.extra || state<1 || state>5 || (p->inidisp&128) || !(p->inidisp&15)) return;
   bool planet=state==5 && !read16(ram,0x79b);
@@ -96,7 +117,9 @@ static void menu_sides(uint32_t *row,SmViewport view,const uint8_t *ram,int y,
         int col=i%32;
         if (col>=16) col=31-col;
         uint32_t edge=center[side ? 255-col : col];
-        if (edge && y>=24 && y<208) {
+        /* Only dark terrain touches the edge. Never continue the
+         * bright area labels, moving cursor or the file-map frame. */
+        if ((edge&0xffffffu) && y>=24 && !(edge&0x808080u)) {
           row[x]=edge;
           continue;
         }
@@ -107,10 +130,9 @@ static void menu_sides(uint32_t *row,SmViewport view,const uint8_t *ram,int y,
       unsigned seed=(unsigned)(i+1+side*521)*0x9e3779b9u+(unsigned)y*0x85ebca6bu;
       seed=(seed^(seed>>16))*0x7feb352du;
       seed^=seed>>15;
-      if ((seed&1023)>2) continue;
-      unsigned pulse=((frame>>2)+(seed>>12))&31;
-      unsigned intensity=(10+(pulse<16 ? pulse : 31-pulse))*(p->inidisp&15)/3;
-      row[x]=(intensity<<16)|((intensity/3)<<8)|(intensity*2);
+      if (seed&1023) continue;
+      unsigned intensity=(49+16*((seed>>12)&3))*(p->inidisp&15)/15;
+      row[x]=(intensity<<16)|intensity;
     }
   }
 }
