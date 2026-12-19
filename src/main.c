@@ -252,7 +252,7 @@ static int SmDrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field,
   const bool overlay = SmPauseOptions_Visible();
   const bool mod_overlay = SmModOverlayActive();
   SmRendererSetHdEnabled(g_config.mode7.enabled && !g_config.frame_blend && !overlay && SmCustomRendererEnabled());
-  if (!SmCustomRendererEnabled() && !overlay && !mod_overlay)
+  if (!SmCustomRendererEnabled() && !overlay && !mod_overlay && !SmPauseOptions_TabVisible())
     return 0;
   SmDisplay_SyncCaptureGeneration();
   int drew = 0;

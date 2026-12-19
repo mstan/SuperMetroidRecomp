@@ -386,7 +386,7 @@ id = "super-metroid.combat.health-multipliers"
 [[feature]]
 id = "projectile-speed"
 name = "Faster beams and missiles"
-description = "Slightly increase beam and missile travel speed separately. Acceleration and wall reactions stay active, with a speed limit for reliable collision."
+description = "Adjust beam and missile travel separately up to 2x. Shots keep accelerating and shorten steps near obstacles and enemies to preserve impacts."
 group = "Challenge"
 default_enabled = false
 
@@ -411,6 +411,15 @@ label = "1.1875x"
 [[option.choice]]
 value = "1.25"
 label = "1.25x"
+[[option.choice]]
+value = "1.5"
+label = "1.5x"
+[[option.choice]]
+value = "1.75"
+label = "1.75x"
+[[option.choice]]
+value = "2"
+label = "2x"
 
 [[option]]
 feature = "projectile-speed"
@@ -433,6 +442,15 @@ label = "1.1875x"
 [[option.choice]]
 value = "1.25"
 label = "1.25x"
+[[option.choice]]
+value = "1.5"
+label = "1.5x"
+[[option.choice]]
+value = "1.75"
+label = "1.75x"
+[[option.choice]]
+value = "2"
+label = "2x"
 
 [[plugin]]
 feature = "projectile-speed"

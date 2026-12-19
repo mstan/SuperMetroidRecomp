@@ -300,7 +300,14 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
   unsigned tile=image_tile(p,block,lx,ly);
   unsigned pixel=image_pixel(p,tile,lx,ly,(p->ram[0x5d]&15)*8192,4);
   if (pixel) layers[0]=(uint16_t)(((tile&0x2000 ? 12 : 8)<<12) | (((tile>>10)&7)*16+pixel));
+  /* A resident is visible before its camera can start scrolling.
+   * Pin the parallax origin to a legal room camera like the active loader.
+   * The foreground and the viewport still travel across the full seam. */
   int cx=view_x-v->x,cy=view_y-v->y;
+  if (cx<0) cx=0;
+  if (cy<0) cy=0;
+  if (cx>v->width-256) cx=v->width-256;
+  if (cy>v->height-224) cy=v->height-224;
   int bx=lx-cx+parallax(cx,p->ram[0x91b]),by=ly-cy+parallax(cy,p->ram[0x91c]);
   bool valid=true;
   if (!(p->ram[0x91b]&1)) {

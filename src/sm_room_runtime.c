@@ -133,6 +133,9 @@ static void write_bus(void *context, uint32_t a, uint8_t v) {
   if (off>=0) { r->ram[off]=v; return; }
   unsigned lo=a&65535;
   if (!((a>>16)&0x40)) {
+    /* A private FX script may post sound commands to the mirrored APU
+     * ports. Only the active room owns the audible command stream. */
+    if (lo>=0x2140 && lo<0x2144) return;
     if (lo>=0x2100 && lo<0x2134) { r->ppu_registers[lo-0x2100]=v; return; }
     if (lo>=0x4300 && lo<0x4380) { r->dma_registers[lo-0x4300]=v; return; }
   }
@@ -912,9 +915,15 @@ bool SmRoomRuntimeCapture(SmRoomRuntime *r,const uint8_t ram[0x20000],const uint
 }
 bool SmRoomRuntimeCaptureActive(SmRoomRuntime *r,const uint8_t ram[0x20000],const uint16_t vram[0x8000]) {
   if (!r) return false;
-  bool previous=r->actors;r->actors=true;
+  /* Leaving the lab before its entrance seals must suspend the whole
+   * encounter, including the lock. Its AI needs the active machine's
+   * scripted player state. Keep the canvas and resume with native entry
+   * initialization just as we do for a first approach. */
+  bool previous=r->actors;
+  bool lab=word(ram+0x79b)==0xe0b5 && word(ram+0x93f)<2;
+  r->actors=!lab;
   bool ok=SmRoomRuntimeCapture(r,ram,vram);
-  if (!ok) r->actors=previous;
+  r->actors=ok || previous;
   return ok;
 }
 static bool item_slot(const SmRoomRuntime *r,const uint8_t ram[0x20000],unsigned source,unsigned *destination) {

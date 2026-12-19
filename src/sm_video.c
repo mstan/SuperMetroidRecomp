@@ -75,7 +75,10 @@ SmViewport SmCalculateViewport(const SmVideoSettings *s, int w, int h) {
     case SM_ASPECT_21_9: aspect = 21.0 / 9.0; break;
     case SM_ASPECT_32_9: aspect = 32.0 / 9.0; break;
     case SM_ASPECT_FIT:
-      if (w > 0 && h > 0) aspect = fmax(4.0 / 3.0, fmin(32.0 / 9.0, (double)w / h));
+      /* Before SDL publishes a drawable, match the initial viewport
+       * used by SmAfterConfig for both the simulation and presentation. */
+      if (w<=0 || h<=0) { w=16; h=9; }
+      aspect = fmax(4.0 / 3.0, fmin(32.0 / 9.0, (double)w / h));
       break;
     default: break;
     }

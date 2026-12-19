@@ -28,7 +28,6 @@ static const SmRockPattern sm_rock_patterns[] = {
   {0x92fd,16,0,0x8111}, /* Parlor. */
   {0x93fe,50,34,0x8111}, /* West Ocean. */
   {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
-  {0x9ad9,46,122,0x818f}, /* Green Brinstar: rock below the main shaft. */
   {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
   {0xd387,0,0,0x8210}, /* The other side of the Plasma Spark hatch. */
 };

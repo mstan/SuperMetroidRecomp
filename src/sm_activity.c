@@ -70,11 +70,14 @@ bool SmActivityAugmentQueues(uint8_t *ram, unsigned extra) {
     unsigned properties = word(ram, at + 14);
     if (active[i] || !id || id == 0xdaff || (properties & 0x200)) continue;
     unsigned x = word(ram, at + 2), y = word(ram, at + 6), radius = word(ram, at + 10);
-    /* Match the ROM's signed 16-bit comparisons, extending only X. */
+    /* Keep wall pirates in the Climb moving during short vertical camera
+     * reversals. Bound the extra region to one jump on either side and
+     * leave the ordinary horizontal activation and contact filters intact. */
+    int lead=word(ram,0x79b)==0x96ba && id==0xf353 ? 96 : 0;
     if ((int16_t)(radius + x - camera_x + extra) >= 0 &&
         (int16_t)(radius + camera_x + 256 + extra - x) >= 0 &&
-        (int16_t)(y + 8 - camera_y) >= 0 &&
-        (int16_t)(camera_y + 248 - y) >= 0) {
+        (int16_t)(y + 8 + lead - camera_y) >= 0 &&
+        (int16_t)(camera_y + 248 + lead - y) >= 0) {
       active[i] = true; changed = true;
     }
   }

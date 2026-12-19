@@ -50,10 +50,11 @@ static void Cell(Canvas c,const SmWorld *world,const SmWorldRoom *room,const uin
   if (x+s<c.v.x || x>=c.v.x+c.v.width || y+s<c.v.y || y>=c.v.y+c.v.height) return;
   uint32_t color=SmMapAreaColor(room->area);
   if (!SmWorldExplored(ram,room->area,mx,my)) color=Dim(color,150);
+  if (c.v.contrast) color=SmWorldExplored(ram,room->area,mx,my) ? 0xff276690 : 0xff242e47;
   bool donor=c.v.art && c.v.art->ready && s>=8;
   if (!donor) Rect(c,x,y,s,s,color);
   /* The fine, low-contrast screen grid stays distinct from room walls. */
-  if (!donor && s>=6) { Rect(c,x,y,1,1,Dim(color,170)); Rect(c,x+s/2,y+s/2,1,1,Dim(color,205)); }
+  if (!donor && !c.v.contrast && s>=6) { Rect(c,x,y,1,1,Dim(color,170)); Rect(c,x+s/2,y+s/2,1,1,Dim(color,205)); }
   const int dx[]={-1,1,0,0},dy[]={0,0,-1,1};
   unsigned walls=0;
   for (unsigned side=0; side<4; ++side) {
@@ -61,8 +62,9 @@ static void Cell(Canvas c,const SmWorld *world,const SmWorldRoom *room,const uin
     if (neighbor==room && Known(c,world,ram,room->area,mx+dx[side],my+dy[side])) continue;
     walls|=1u<<side;
     if (!donor) {
-      if (side<2) Rect(c,x+(side?s-1:0),y,1,s,0xffbcd1e4);
-      else Rect(c,x,y+(side==3?s-1:0),s,1,0xffbcd1e4);
+      uint32_t line=c.v.contrast ? 0xfff5f6ff : 0xffbcd1e4;
+      if (side<2) Rect(c,x+(side?s-1:0),y,1,s,line);
+      else Rect(c,x,y+(side==3?s-1:0),s,1,line);
     }
   }
   if (donor) {
@@ -135,6 +137,11 @@ static void Doors(Canvas c,const SmWorld *world,const int16_t layout[SM_WORLD_RO
       y+=direction==2 ? s/2 : -s/2;
       Rect(c,x-half,y-1,2*half,2,0xff080d18); Rect(c,x-half,y,2*half,1,CapColor(cap));
     }
+    if (c.v.contrast && !elevator && cap==SM_CAP_BLUE) {
+      /* An open connection interrupts both outlines. */
+      if (direction<2) Rect(c,x-1,y-half,2,2*half,0xff52dbff);
+      else Rect(c,x-half,y-1,2*half,2,0xff52dbff);
+    }
     if (!elevator && s>=8) {
       if (cap==SM_CAP_SUPER) { Rect(c,x-1,y-1,1,1,0xffffffff); Rect(c,x+1,y+1,1,1,0xffffffff); }
       else if (cap==SM_CAP_POWER_BOMB) Ring(c,x,y,2,CapColor(cap));
@@ -155,7 +162,18 @@ static void Markers(Canvas c,const SmWorld *world,const int16_t layout[SM_WORLD_
     /* Station knowledge shows corridors, not undiscovered item contents. */
     if (!Known(c,world,ram,room->area,mx,my) || (!c.v.reveal && !SmWorldExplored(ram,room->area,mx,my))) continue;
     int x=X(c,bx*16+m->x+1),y=Y(c,by*16+m->y+1),s=c.v.cell;
-    if (m->kind==SM_MAP_ITEM) {
+    if (c.v.contrast && m->kind>=SM_MAP_SAVE && m->kind<=SM_MAP_AMMO) {
+      static const unsigned glyphs[][5]={{0},{7,4,7,1,7},{17,27,21,17,17},{7,4,6,4,7},{6,5,6,5,5}};
+      static const uint32_t ink[]={0,0xff83ff83,0xffff94da,0xff8feeff,0xffffde67};
+      int width=m->kind==SM_MAP_MAP ? 5 : 3;
+      x=X(c,(bx+m->x/16)*16+8); y=Y(c,(by+m->y/16)*16+8);
+      Rect(c,x-3,y-3,6,6,0xff0b1125);
+      for (int j=0;j<5;++j) for (int i=0;i<width;++i)
+        if (glyphs[m->kind][j]&(1u<<(width-1-i))) Rect(c,x-width/2+i,y-2+j,1,1,ink[m->kind]);
+    } else if (c.v.contrast && m->kind==SM_MAP_ITEM) {
+      if (SmWorldItemCollected(ram,m)) Ring(c,x,y,1,0xffa9c4da);
+      else { Ring(c,x,y,2,0xff100c1e); Rect(c,x-1,y-1,3,3,0xffffd940); }
+    } else if (m->kind==SM_MAP_ITEM) {
       if (SmWorldItemCollected(ram,m)) Rect(c,x,y,1,1,0xffbdc5d2);
       else { Ring(c,x,y,s>=8?2:1,0xffffe64c); Rect(c,x,y,1,1,0xffffe64c); }
     } else if (m->kind==SM_MAP_GATE) {

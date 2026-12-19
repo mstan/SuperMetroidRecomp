@@ -8,6 +8,7 @@ typedef struct SmMapView {
   int area; /* -1 for the whole-world layout */
   bool reveal, secrets, transparent;
   const SmMapArt *art; /* optional donor; compact views retain semantic glyphs */
+  bool contrast;
 } SmMapView;
 
 void SmMapViewDraw(uint32_t *pixels, int stride, int height, const SmWorld *world,

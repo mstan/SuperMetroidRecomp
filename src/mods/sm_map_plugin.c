@@ -22,6 +22,28 @@ static int16_t layout[SM_WORLD_ROOMS][2];
 static bool ready,failed,area_enabled,world_enabled,mini_enabled;
 static bool world_open,world_closing,mini_open,mini_pause,registered;
 static uint16_t previous;
+static bool contrast,extra_scroll,compare;
+typedef struct { int origin,offset,held; } EdgePan;
+static EdgePan pan_x,pan_y;
+static void ResetPan(void) {
+  pan_x=(EdgePan){0}; pan_y=(EdgePan){0}; compare=false;
+}
+/* Follow the native scroll while it moves. At a stop the view may pan a
+ * further eight pixels. Consume that distance first on the return trip. */
+static uint16_t PanAxis(EdgePan *p,int origin,uint16_t buttons,unsigned low,unsigned high) {
+  int step=!!(buttons&high)-!!(buttons&low);
+  if (!step || p->origin!=origin || step*p->held<0) p->held=0;
+  p->origin=origin;
+  if (!step) return buttons;
+  if (step*p->offset<0) {
+    p->offset+=2*step;
+    p->held=0;
+    return (uint16_t)(buttons&~(low|high));
+  }
+  if (step*p->held<10) p->held+=step;
+  else if (step*p->offset<8) p->offset+=2*step;
+  return buttons;
+}
 static unsigned pan_tick,zoom=1;
 static int center_x16,center_y16,mini_width=128;
 static uint32_t *backdrop;
@@ -73,7 +95,7 @@ static void FadeMap(uint32_t *pixels,int stride,int canvas_width,int height,int 
 static void SyncTimeline(void) {
   uint64_t current=RtlStateGeneration();
   if (timeline==current) return;
-  timeline=current; world_open=world_closing=mini_open=false; previous=0; backdrop_width=backdrop_height=0;
+  timeline=current; ResetPan(); world_open=world_closing=mini_open=false; previous=0; backdrop_width=backdrop_height=0;
 }
 bool SmMapFullScreen(const uint8_t *ram) { SyncTimeline(); return world_open && MapPage(ram); }
 static bool Frozen(const uint8_t *ram) {
@@ -107,6 +129,14 @@ static uint16_t Input(uint16_t buttons,const SnesModInputContext *context) {
     return chord ? (uint16_t)(buttons&~(SNES_PAD_SELECT|SNES_PAD_START)) : buttons;
   }
   mini_open=false;
+  if (!MapPresentation(ram) || world_open) ResetPan();
+  if (area_enabled && MapPage(ram) && !world_open) {
+    compare=(buttons&SNES_PAD_SELECT)!=0;
+    if (extra_scroll && !compare) {
+      buttons=PanAxis(&pan_x,W(ram,0xb1),buttons,SNES_PAD_LEFT,SNES_PAD_RIGHT);
+      buttons=PanAxis(&pan_y,W(ram,0xb3),buttons,SNES_PAD_UP,SNES_PAD_DOWN);
+    }
+  }
   if (!MapPage(ram) || !world_enabled) { world_open=false; return buttons; }
   if ((pressed&SNES_PAD_X) && Ensure()) {
     world_open=!world_open;
@@ -171,7 +201,7 @@ static void Draw(uint32_t *pixels,int stride,int width,int height,int stage_x,co
   bool reveal,secrets; Visibility(&reveal,&secrets);
   if (mini_enabled && mini_open && W(ram,0x998)==8) {
     int x,y; SmMapPlayerPoint(&world,layout,ram,false,&x,&y);
-    SmMapView v={stage_x+248-mini_width,54,mini_width,88,6,x,y,W(ram,0x79f),reveal,secrets,true,&map_art};
+    SmMapView v={stage_x+248-mini_width,54,mini_width,88,6,x,y,W(ram,0x79f),reveal,secrets,true,&map_art,false};
     SmMapViewDraw(pixels,stride,height,&world,layout,Read,NULL,ram,v);
     snes_ovl_stroke_rect(pixels,stride,height,v.x,v.y,v.width,v.height,0xff58758d);
     Text(pixels,stride,height,v.x+4,v.y+4,Frozen(ram)?"MAP - PAUSED":"MAP - LIVE",0xfff1e6ad);
@@ -180,7 +210,7 @@ static void Draw(uint32_t *pixels,int stride,int width,int height,int stage_x,co
   }
   if (world_open || world_closing) {
     snes_ovl_fill_rect(pixels,stride,height,0,0,width,height,0xff080f1e);
-    SmMapView v={4,40,width-8,height-80,scales[zoom],center_x16,center_y16,-1,reveal,secrets,false,&map_art};
+    SmMapView v={4,40,width-8,height-80,scales[zoom],center_x16,center_y16,-1,reveal,secrets,false,&map_art,false};
     SmMapViewDraw(pixels,stride,height,&world,layout,Read,NULL,ram,v);
     Text(pixels,stride,height,8,4,"ZEBES",0xfff0e2b2);
     const char *area=SmMapAreaName(W(ram,0x79f));
@@ -193,7 +223,8 @@ static void Draw(uint32_t *pixels,int stride,int width,int height,int stage_x,co
     Text(pixels,stride,height,8,height-24,"X/B BACK  Y SAMUS",0xffcbd5e1);
     FadeMap(pixels,stride,width,height,0,0,width,height,ram);
   } else if (area_enabled) {
-    int sx=(int16_t)W(ram,0xb1),sy=(int16_t)W(ram,0xb3);
+    if (compare) return;
+    int sx=(int16_t)W(ram,0xb1)+pan_x.offset,sy=(int16_t)W(ram,0xb3)+pan_y.offset;
     snes_ovl_fill_rect(pixels,stride,height,stage_x,0,256,36,0xff080f1e);
     Text(pixels,stride,height,stage_x+8,8,SmMapAreaName(W(ram,0x79f)),0xfff0e2b2);
     if (world_enabled) Text(pixels,stride,height,stage_x+184,8,"X WORLD",0xffa9c7e8);
@@ -201,7 +232,7 @@ static void Draw(uint32_t *pixels,int stride,int width,int height,int stage_x,co
     Text(pixels,stride,height,stage_x+32,24,"S",0xff7dff50);
     Text(pixels,stride,height,stage_x+56,24,"PB",0xffffe64c);
     Text(pixels,stride,height,stage_x+96,24,"> ONE-WAY",0xffd2dce6);
-    SmMapView v={stage_x+8,38,240,156,8,(128+sx)*2,(116+sy)*2,W(ram,0x79f),reveal,secrets,false,&map_art};
+    SmMapView v={stage_x+8,38,240,156,8,(128+sx)*2,(116+sy)*2,W(ram,0x79f),reveal,secrets,false,contrast ? NULL : &map_art,contrast};
     SmMapViewDraw(pixels,stride,height,&world,layout,Read,NULL,ram,v);
     /* Only our opaque rectangles: native borders/footer are already faded. */
     FadeMap(pixels,stride,width,height,stage_x,0,256,36,ram);
@@ -224,7 +255,14 @@ static void LoadArt(const char *feature) {
   if (SmMapArtLoad(&map_art,path)) fprintf(stderr,"[mods] Zero Mission donor map tiles/palette loaded read-only\n");
   else fprintf(stderr,"[mods] Zero Mission map donor unavailable; using standard map symbols\n");
 }
-static void AreaActivate(void) { area_enabled=true; LoadArt("pause-map"); Register(); }
+static void AreaActivate(void) {
+  SmModValue value;
+  area_enabled=true;
+  contrast=!strcmp(SmModOption(&value,PACKAGE,"pause-map","style","detailed"),"contrast");
+  extra_scroll=!strcmp(SmModOption(&value,PACKAGE,"pause-map","scroll","normal"),"extra");
+  if (!contrast) LoadArt("pause-map");
+  Register();
+}
 static void WorldActivate(void) { world_enabled=true; LoadArt("world-map"); Register(); }
 static void MiniActivate(void) {
   SmModValue value; mini_enabled=true;
@@ -235,6 +273,7 @@ static void MiniActivate(void) {
 }
 static void Reset(void) {
   ready=failed=area_enabled=world_enabled=mini_enabled=world_open=world_closing=mini_open=mini_pause=registered=false;
+  ResetPan(); contrast=extra_scroll=false;
   previous=0; pan_tick=0; zoom=1; free(backdrop); backdrop=NULL; backdrop_count=0; backdrop_width=backdrop_height=0;
   memset(&map_art,0,sizeof(map_art));
   timeline=RtlStateGeneration();
