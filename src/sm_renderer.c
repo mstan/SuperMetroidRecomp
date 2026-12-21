@@ -2294,6 +2294,36 @@ static uint32_t colour(const SnesRenderRegisters *p, const uint16_t *palette, co
   return colour_palettes(p,palette,palette,brightness,main,sub,inside);
 }
 
+/* The lab close-ups and title zoom share one Mode 7 scene. Sample its
+ * actual offscreen tiles with the captured matrix. Leave OBJ (including
+ * the title, text and specimen) and the native center to the stock PPU. */
+static void lab_sides(uint32_t *row, SmViewport view, const SmRasterLine *line,
+                      const SnesRenderRegisters *p, const uint8_t brightness[32], int y) {
+  if (!view.extra || (p->bgmode&7)!=7 || !(p->screenEnabled[0]&1) ||
+      (p->inidisp&128) || !(p->inidisp&15)) return;
+  SmMode7Line map=SmMode7Transform(p->m7matrix,p->m7sel,y+1);
+  for (int side=0;side<2;++side) {
+    for (int i=0;i<view.extra;++i) {
+      int x=side ? 256+i : -1-i;
+      /* Only the central 256 columns of the Mode 7 map are populated.
+       * Beyond them continue the outside structural bay in map space.
+       * Its width excludes the monitors and the figures on the floor.
+       * Edges meet at the same source texel even during the zoom. */
+      SmMode7Line sample=map;
+      double u=map.origin_x+map.step_x*x;
+      if (u<0 || u>=256*256) {
+        int depth=u<0 ? -(int)floor(u/256)-1 : (int)floor(u/256)-256;
+        int col=depth%64;
+        if (col>=32) col=63-col;
+        sample.origin_x=(u<0 ? col : 255-col)*256;
+        sample.step_x=0;
+      }
+      unsigned pixel=SmMode7Sample(&sample,line->vram,x);
+      row[view.extra+x]=colour(p,line->palette,brightness,pixel ? pixel : 0x500,0x500,false);
+    }
+  }
+}
+
 static void suit_colour_math(SnesRenderRegisters *p, const SnesRenderRegisters *effect) {
   p->cgadsub=effect->cgadsub;
   /* The suit's window removes the black BG3 subscreen inside the beam,
@@ -2447,7 +2477,8 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
                                 const uint16_t *active_objects, const uint16_t *active_palette,
                                 const uint8_t *object_owners,
                                 const SmRoomScene *rooms, const SmRoomScene *old_rooms, double alpha,
-                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide,
+                                const SnesRenderRegisters *scanout, const SnesRenderRegisters *live_haze,
+                                const SmWideWindow *wide,
                                 const SmBackgroundLine *fog,const uint16_t *vram);
 
 static uint16_t private_vram[SM_ROOM_RESIDENTS+1][0x8000], private_palettes[SM_ROOM_RESIDENTS+1][256];
@@ -2669,7 +2700,8 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
                                 const uint16_t *active_objects, const uint16_t *active_palette,
                                 const uint8_t *object_owners,
                                 const SmRoomScene *rooms, const SmRoomScene *old_rooms, double alpha,
-                                const SnesRenderRegisters *live_haze, const SmWideWindow *wide,
+                                const SnesRenderRegisters *scanout, const SnesRenderRegisters *live_haze,
+                                const SmWideWindow *wide,
                                 const SmBackgroundLine *fog,const uint16_t *vram) {
   (void)old_rooms;(void)alpha;
   /* Only a published room scene authorizes foreign scenery. Widescreen
@@ -2736,8 +2768,10 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
       if (main_object) screens[0]=object;
       if (sub_object) screens[1]=object;
       SnesRenderRegisters pixel=p;
+      /* The suit window can cover the last HUD row, where the gameplay
+       * haze is absent. Use this row's raster just like the foreground. */
       if (wide && wide->suit && x>=wide->left && x<=wide->right)
-        suit_colour_math(&pixel,live_haze);
+        suit_colour_math(&pixel,scanout);
       row[sx]=object_colour(&pixel,private_palettes[i],active_palette,preview_brightness,
           screens[0],screens[1],false,object,object_owners[sx]);
     }
@@ -3342,7 +3376,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       memcpy(out + y * viewport.width + viewport.extra,
              f->stock + y * 256, 256 * sizeof(*out));
       uint32_t *row=out+y*viewport.width;
-      menu_sides(row,viewport,f->ram,y,&scanout);
+      if (state==1) lab_sides(row,viewport,l,&scanout,brightness,y);
+      else menu_sides(row,viewport,f->ram,y,&scanout);
       /* The flight to Ceres is a stock cinematic (state 30), not the
        * later Mode 7 escape. Keep every native pixel and extend only OBJ. */
       if (state==30 && viewport.extra && cinematic_space_scene(f->ram) &&
@@ -3361,7 +3396,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     const SmRoomScene *row_rooms=ceres && mode==7 && fx_type==0x2a &&
         (state!=8 || read16(f->ram,0x93f)) ? NULL : rooms;
     bool fog=fx_type==12 && mode==1 && !hud_tail;
-    const SnesRenderRegisters *live_haze=(ceres_haze || suit || fog) && mode==1 && !hud_tail ? &scanout : NULL;
+    const SnesRenderRegisters *live_haze=(ceres_haze || fog) && mode==1 && !hud_tail ? &scanout : NULL;
     if (wide_windows[y].valid) {
       if (xray) ++render_stats.xray_lines;
       else if (eye_beam) ++render_stats.eye_beam_lines;
@@ -3602,7 +3637,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       suit_backdrop_margin(viewport,&wide_windows[y],&scanout,brightness,out+y*viewport.width);
       neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, preview_brightness,out + y * viewport.width,
-          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y],
+          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,&scanout,live_haze,&wide_windows[y],
           fog ? &background_lines[2] : NULL,l->vram);
       if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
           background_lines,objects,object_owners,brightness,preview_brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
@@ -3724,7 +3759,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     if (mode == 1 || mode == 7)
       neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, preview_brightness,out + y * viewport.width,
-          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,live_haze,&wide_windows[y],
+          objects,l->palette,object_owners,row_rooms,old_rooms,alpha,&scanout,live_haze,&wide_windows[y],
           fog ? &background_lines[2] : NULL,l->vram);
     if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
         mode==1 ? background_lines : NULL,objects,object_owners,brightness,preview_brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);

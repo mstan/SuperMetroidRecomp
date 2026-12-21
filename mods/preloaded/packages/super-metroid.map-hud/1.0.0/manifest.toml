@@ -61,6 +61,18 @@ feature = "pause-stats"
 id = "super-metroid.map-hud.pause-stats"
 
 [[feature]]
+id = "weapon-colors"
+name = "Weapon slot colors"
+description = "Color missiles red, supers green, power bombs yellow, grapple blue and X-ray white. The selected slot keeps its normal highlight."
+group = "HUD"
+default_enabled = false
+presentation_only = true
+
+[[plugin]]
+feature = "weapon-colors"
+id = "super-metroid.map-hud.weapon-colors"
+
+[[feature]]
 id = "laser-sight"
 name = "Laser sight"
 author = "Lv.4 GAMES (Origins aiming inspiration); native: SuperMetroidRecomp contributors"
