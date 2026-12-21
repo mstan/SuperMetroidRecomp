@@ -91,25 +91,17 @@ static void cinematic_picture_sides(uint32_t *row,const uint8_t *ram,SmViewport 
   }
 }
 /* Keep all interactive content on its original pixel grid. Only extend
- * the lab's outer structure, the menu star field and the map backdrop.
+ * the menu star field and the map backdrop.
  * Using the live row keeps title flicker and palette fades in phase. */
 static void menu_sides(uint32_t *row,SmViewport view,const uint8_t *ram,int y,
                        const SnesRenderRegisters *p) {
   unsigned state=read16(ram,0x998);
-  if (!view.extra || state<1 || state>5 || (p->inidisp&128) || !(p->inidisp&15)) return;
+  if (!view.extra || state<2 || state>5 || (p->inidisp&128) || !(p->inidisp&15)) return;
   bool planet=state==5 && !read16(ram,0x79b);
   const uint32_t *center=row+view.extra;
   for (int side=0;side<2;++side) {
     for (int i=0;i<view.extra;++i) {
       int x=side ? view.extra+256+i : view.extra-1-i;
-      if (state==1) {
-        /* The lab supports and deck repeat in eight-pixel bays. Stay
-         * outside the logo, the specimen and the copyright line. */
-        int span=y<80 ? 16 : y>=192 ? 8 : 24;
-        int col=i%span;
-        row[x]=center[side ? 256-span+col : span-1-col];
-        continue;
-      }
       if (planet) {
         /* Follow the moving, clipped hex cells through the map zoom.
          * The first room is loaded before the area panel appears. Do

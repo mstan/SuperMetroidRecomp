@@ -107,6 +107,39 @@ static void SmPauseStatsActivate(void) {
   SmModOverlayRegisterPriority(SmPauseStatsDraw,20);
 }
 
+/* Only the three unselected HUD swatches are replaced. The native
+ * selection flash, ammo digits, empty cells and other palettes win. */
+static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
+                             int stage_x,const uint8_t *wram) {
+  if (Word(wram,kGameState)!=8 || !ScreenUp(wram) || height<23 ||
+      stage_x<0 || stage_x+200>width) return;
+  static const struct { int x, width; uint32_t dark, fill, light; } slots[] = {
+    { 80,24,0x481820,0xc03840,0xff8880}, /* missiles */
+    {112,16,0x103820,0x289850,0x80f898}, /* supers */
+    {136,16,0x503810,0xd8a828,0xfff078}, /* power bombs */
+    {160,16,0x102858,0x3878d8,0x90d8ff}, /* grapple */
+    {184,16,0x383848,0xb8c0d0,0xffffff}, /* X-ray */
+  };
+  for (unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);++i) {
+    for (int y=7;y<23;++y) {
+      uint32_t *row=pixels+y*stride+stage_x+slots[i].x;
+      for (int x=0;x<slots[i].width;++x) {
+        uint32_t rgb=row[x]&0xffffffu;
+        if (rgb==0x312129) rgb=slots[i].dark;
+        else if (rgb==0x734a52) rgb=slots[i].fill;
+        else if (rgb==0x9c6b7b) rgb=slots[i].light;
+        else continue;
+        row[x]=(row[x]&0xff000000u)|rgb;
+      }
+    }
+  }
+}
+
+static void WeaponColorsActivate(void) {
+  SmModOverlayRegister(WeaponColorsDraw);
+}
+
 SNES_MOD_CONSTRUCTOR(sm_register_hud_plugins) {
+  snes_mod_register_presentation_plugin("super-metroid.map-hud.weapon-colors",WeaponColorsActivate);
   snes_mod_register_presentation_plugin("super-metroid.map-hud.pause-stats",SmPauseStatsActivate);
 }
