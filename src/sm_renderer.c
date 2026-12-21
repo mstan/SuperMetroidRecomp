@@ -2313,8 +2313,10 @@ static void lab_sides(uint32_t *row, SmViewport view, const SmRasterLine *line,
       double u=map.origin_x+map.step_x*x;
       if (u<0 || u>=256*256) {
         int depth=u<0 ? -(int)floor(u/256)-1 : (int)floor(u/256)-256;
-        int col=depth%64;
-        if (col>=32) col=63-col;
+        /* The floor is clear only in the outermost tile. */
+        int span=map.origin_y+map.step_y*x>=176*256 ? 8 : 32;
+        int col=depth%(span*2);
+        if (col>=span) col=2*span-1-col;
         sample.origin_x=(u<0 ? col : 255-col)*256;
         sample.step_x=0;
       }
