@@ -503,6 +503,7 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .draw_frame = &SmDrawFrame,
   .hd_frame = &SmHdFrame,
   .presentation_hz = &SmPresentationHzHook,
+  .old_rewind_key = "Shift+F12",
   .window_base_width = &SmDisplay_GetWindowBaseWidth,
   .window_base_height = &SmDisplay_GetWindowBaseHeight,
 };

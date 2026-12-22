@@ -435,7 +435,7 @@ the framework left SaveStateMenu/Rewind unbound (F7/F8 collide with LoadState
 slots), this repo's config.ini did not bind them, and the host had no pad
 gesture. Fixes: one HandleDeviceEvent for the main loop and both pumps;
 `[Controller] RewindGesture` (Select+R3 default) parsed by the host; default
-keys F11/F12 in the framework config; pad-bound system commands dropped while
+keys F11/F12 in the framework config (F7/F8 since 2026-12-22); pad-bound system commands dropped while
 a panel is up; buttons held when a panel closes masked until released (the
 closing B leaked a jump). Test: `SNESRECOMP_OVERLAY_SELFTEST_PAD=<frame>`
 attaches a virtual gamepad and drives both panels through SDL events; the
