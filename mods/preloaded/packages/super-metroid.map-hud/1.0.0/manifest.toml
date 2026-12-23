@@ -63,7 +63,7 @@ id = "super-metroid.map-hud.pause-stats"
 [[feature]]
 id = "weapon-colors"
 name = "Weapon slot colors"
-description = "Color missiles red, supers green, power bombs yellow, grapple blue and X-ray white. The selected slot keeps its normal highlight."
+description = "Color missiles red, supers green, power bombs yellow, grapple blue and X-ray white. A pink and gray frame marks the selected weapon."
 group = "HUD"
 default_enabled = false
 presentation_only = true
@@ -128,6 +128,17 @@ label = "Shown"
 [[plugin]]
 feature = "reveal-map"
 id = "super-metroid.map-hud.reveal-map"
+
+[[feature]]
+id = "larger-map-scroll"
+name = "Larger map scroll"
+description = "Scroll one extra cell in every direction on the original pause map or Clear pause map. Does not stack with Scroll past edges."
+group = "Map"
+default_enabled = false
+
+[[plugin]]
+feature = "larger-map-scroll"
+id = "super-metroid.map-hud.larger-map-scroll"
 
 [[feature]]
 id = "pause-map"

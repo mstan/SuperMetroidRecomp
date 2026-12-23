@@ -10,6 +10,16 @@ static int scenery_hatch_left(const uint8_t *ram,int y) {
     case 0x92fd: return y>=76*16 && y<80*16 ? 22*16 : -1; /* Parlor */
     case 0x962a: return y>=0 && y<6*16 ? 6*16 : -1;    /* Red Brinstar elevator */
     case 0x948c: return y>=44*16 && y<48*16 ? 22*16 : -1; /* Crateria Kihunter */
+    case 0x9d9c: case 0xafce: return y>=0 && y<6*16 ? 54*16 : -1;
+    case 0x9dc7: case 0xb139: return y>=42*16 && y<48*16 ? 6*16 : -1;
+    case 0xab8f: return y>=32*16 && y<38*16 ? 102*16 : -1;
+    case 0xab07: return y>=74*16 && y<80*16 ? 6*16 : -1;
+    case 0xa471: return y>=16*16 && y<22*16 ? 22*16 : -1;
+    case 0xa4da: return y>=10*16 && y<16*16 ? 6*16 : -1;
+    case 0xa56b: return y>=22*16 && y<26*16 ? 28*16 : -1;
+    case 0xa59f: return y>=22*16 && y<26*16 ? 0 : -1;
+    case 0xcc6f: return y>=6*16 && y<10*16 ? 76*16 : -1;
+    case 0xcd13: return y>=6*16 && y<10*16 ? 0 : -1;
     default: return -1;
   }
 }
@@ -28,6 +38,9 @@ static const SmRockPattern sm_rock_patterns[] = {
   {0x92fd,16,0,0x8111}, /* Parlor. */
   {0x93fe,50,34,0x8111}, /* West Ocean. */
   {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
+  {0x948c,0,0,0x8111}, /* Kihunter shaft. */
+  {0xacb3,1,0,0x8164}, /* Bubble Mountain. */
+  {0xb07a,1,0,0x8164}, /* Bubble passage to Speed Booster. */
   {0xa471,8,3,0x8131}, /* Kraid approach shaft plating. */
   {0xa4da,17,17,0x8131}, /* Lower passage outside the lair. */
   {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
@@ -133,6 +146,15 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
   for (unsigned frame=1;frame<=3;++frame)
     if (current==((row==0 || row==3 ? 0x8000 : 0)|(original&0xc00)|(closed+frame))) return true;
   return false;
+}
+/* The spike wall is a live destructible column. Each course disappears
+ * with its own source, so a return after the collapse stays unobstructed. */
+static unsigned scenery_spike_wall(const uint8_t *ram,int x,int y) {
+  if (read16(ram,0x79b)!=0xa98d || x<0 || x>=32*16 || y<3*16 || y>=11*16 ||
+      read16(ram,0x7a5)!=128 || read16(ram,0x7a7)!=16) return 0;
+  unsigned by=(unsigned)y/16;
+  if (!scenery_source(ram,34,by,0xa49c) || !scenery_source(ram,32,by,by&1 ? 0x8140 : 0x8120)) return 0;
+  return scenery_source(ram,((unsigned)x/16)&1,by&1,(by&1 ? 0x8140 : 0x8120)+(((unsigned)x/16)&1));
 }
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
   if (x<0 || y<0) return 0;

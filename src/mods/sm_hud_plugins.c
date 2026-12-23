@@ -107,11 +107,27 @@ static void SmPauseStatsActivate(void) {
   SmModOverlayRegisterPriority(SmPauseStatsDraw,20);
 }
 
-/* Only the three unselected HUD swatches are replaced. The native
- * selection flash, ammo digits, empty cells and other palettes win. */
+static uint32_t HudShade(uint32_t rgb,unsigned level) {
+  return ((rgb>>16)*level/15<<16) | (((rgb>>8)&255)*level/15<<8) | ((rgb&255)*level/15);
+}
+/* Native scanout rounds to five bits before expanding to RGB. The
+ * enhanced renderer scales expanded channels instead. Match either. */
+static bool HudMatch(uint32_t rgb,uint32_t color,unsigned level) {
+  if (rgb==HudShade(color,level)) return true;
+  uint32_t native=0;
+  for (int shift=0;shift<=16;shift+=8) {
+    unsigned c=(((color>>shift)&255)>>3);
+    c=(c*level+7)/15;
+    native|=((c<<3)|(c>>2))<<shift;
+  }
+  return native==rgb;
+}
+/* Both native palettes retain the original icon silhouettes. Use the
+ * palette on the scanout, including fades and the selected animation. */
 static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
                              int stage_x,const uint8_t *wram) {
-  if (Word(wram,kGameState)!=8 || !ScreenUp(wram) || height<23 ||
+  unsigned state=Word(wram,kGameState);
+  if (state<7 || (state>=14 && state<=16) || state>19 || height<23 ||
       stage_x<0 || stage_x+200>width) return;
   static const struct { int x, width; uint32_t dark, fill, light; } slots[] = {
     { 80,24,0x481820,0xc03840,0xff8880}, /* missiles */
@@ -120,16 +136,29 @@ static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
     {160,16,0x102858,0x3878d8,0x90d8ff}, /* grapple */
     {184,16,0x383848,0xb8c0d0,0xffffff}, /* X-ray */
   };
+  uint32_t normal[3]={0x312129,0x734a52,0x9c6b7b};
+  uint32_t selected[3]={0x295200,0x4aad39,0x8cef10};
   for (unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);++i) {
+    /* A fade advances INIDISP for the next frame before the overlay.
+     * Measure this frame from the light edge of the original slot. */
+    uint32_t edge=pixels[7*stride+stage_x+slots[i].x+3]&0xffffffu;
+    unsigned level=15;
+    while (level && !HudMatch(edge,normal[2],level) && !HudMatch(edge,selected[2],level)) --level;
+    if (!level) continue;
     for (int y=7;y<23;++y) {
       uint32_t *row=pixels+y*stride+stage_x+slots[i].x;
       for (int x=0;x<slots[i].width;++x) {
         uint32_t rgb=row[x]&0xffffffu;
-        if (rgb==0x312129) rgb=slots[i].dark;
-        else if (rgb==0x734a52) rgb=slots[i].fill;
-        else if (rgb==0x9c6b7b) rgb=slots[i].light;
-        else continue;
-        row[x]=(row[x]&0xff000000u)|rgb;
+        unsigned shade=0;
+        while (shade<3 && !HudMatch(rgb,selected[shade],level) && !HudMatch(rgb,normal[shade],level)) ++shade;
+        if (shade==3 || !rgb) continue;
+        bool active=HudMatch(rgb,selected[shade],level);
+        if (active && (x==0 || x==slots[i].width-1 || y==7 || y==22)) rgb=0xff60ad;
+        else if (active && (x==1 || x==slots[i].width-2 || y==8 || y==21)) rgb=0x9c9c9c;
+        else if (shade==0) rgb=slots[i].dark;
+        else if (shade==1) rgb=slots[i].fill;
+        else rgb=slots[i].light;
+        row[x]=(row[x]&0xff000000u)|HudShade(rgb,level);
       }
     }
   }

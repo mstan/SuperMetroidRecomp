@@ -60,7 +60,7 @@ static bool arrival_closure_deferred(const DoorContext *c,unsigned x,unsigned y)
       (read_rom(NULL,0x830000u+transport_door) |
        read_rom(NULL,0x830001u+transport_door)<<8)!=c->room) return false;
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
-  unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+  unsigned cx,cy; SmRoomArrivalCap(transport_door,&cx,&cy);
   return x==cx && y==cy && arrival_hatch_pending_body(c->ram,direction,cx,cy);
 }
 static bool door_change(const DoorContext *c,unsigned x,unsigned y,unsigned orientation,bool closing) {
@@ -127,6 +127,14 @@ static bool mirror_doors(uint8_t active[0x20000]) {
         } else if (changed_a && (current.phase_a==SM_DOOR_OPENING || current.phase_a==SM_DOOR_OPEN)) {
           target=b; x=bx; y=by; orientation=dir^1;
         } else if (changed_b && (current.phase_b==SM_DOOR_OPENING || current.phase_b==SM_DOOR_OPEN)) {
+          target=a; x=ax; y=ay; orientation=dir;
+        }
+        /* A newly visible face can finish setup one frame later than
+         * the shot. Reconcile a settled mismatch from the player's side,
+         * never from an unoccupied room into a locked active encounter. */
+        if (!target && !a->runtime && current.phase_a==SM_DOOR_OPEN && current.phase_b==SM_DOOR_SHUT) {
+          target=b; x=bx; y=by; orientation=dir^1;
+        } else if (!target && !b->runtime && current.phase_b==SM_DOOR_OPEN && current.phase_a==SM_DOOR_SHUT) {
           target=a; x=ax; y=ay; orientation=dir;
         }
         if (target) {
@@ -812,7 +820,7 @@ bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
       read_rom(NULL,0x830001u+transport_door)<<8)==root) {
     unsigned direction=read_rom(NULL,0x830003u+transport_door);
     if ((direction&3)!=3) return false;
-    unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+    unsigned cx,cy; SmRoomArrivalCap(transport_door,&cx,&cy);
     unsigned phase=SmDoorPhase(read_rom,NULL,active,cx,cy);
     /* The native loader carries the whole body through the arriving cap.
      * Changing room ownership at its outer plane must not end that motion
@@ -852,7 +860,7 @@ static bool finish_door_arrival(uint8_t active[0x20000]) {
   if (!transport_door || (read_rom(NULL,0x830000u+transport_door) |
       read_rom(NULL,0x830001u+transport_door)<<8)!=root) return true;
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
-  unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
+  unsigned cx,cy; SmRoomArrivalCap(transport_door,&cx,&cy);
   if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return true;
   if (SmDoorHasArrivalCap(direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};

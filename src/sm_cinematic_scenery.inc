@@ -32,12 +32,13 @@ static void cinematic_objects(const SmSourceFrame *f,const SmRasterLine *line,
     int sy=(int16_t)read16(ram,0x1a9d+i*2)-(int16_t)read16(ram,0x915);
     unsigned palette=read16(ram,0x1abd+i*2);
     if (stars || nebula) {
-      /* The four Zebes maps together cover the 256-pixel field. A 320-pixel
-       * period leaves both ordinary widescreen margins almost empty. Ceres
-       * mixes star tiles $1E8..$1EC with a nebula in two maps: repeat only
-       * those small stars, with the same live drift, fade and palette. */
+      /* On approach to Ceres, $9478 and the nebula are different halves
+       * of a single field, 256 pixels apart. Repeating each half every
+       * 256 draws the wrong stars just before they cross the native edge.
+       * The later escape and Zebes shots have a single 256-pixel field. */
+      int period=state==30 && (nebula || map==0x9478) ? 512 : 256;
       for (int repeat=-(view.extra/256+2);repeat<=view.extra/256+2;++repeat)
-        enemy_map_tile_range_pixels(line,p,0x8c,map,x+repeat*256,sy,palette,0,y,view,producer,false,NULL,
+        enemy_map_tile_range_pixels(line,p,0x8c,map,x+repeat*period,sy,palette,0,y,view,producer,false,NULL,
             nebula ? 0x1e8 : 0,nebula ? 0x1ec : 511);
       if (nebula)
         enemy_map_pixels(line,p,0x8c,map,x,sy,palette,0,y,view,producer,false,NULL);

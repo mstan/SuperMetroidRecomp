@@ -247,6 +247,12 @@ static bool fixed_graphics(SmRoomRuntime *r) {
   fail(r,"unterminated fixed resident graphics",list);return false;
 }
 static bool remember_door(SmRoomRuntime *r,unsigned block,unsigned orientation) {
+  /* A shot reaction with door BTS can also be a single sand block.
+   * Only remember a cap if its whole four-cell span fits this layout.
+   * In particular, the floor of D72A must not veto every arrival. */
+  unsigned w=word(r->ram+0x7a5),h=word(r->ram+0x7a7);
+  if (!w || !h || (uint64_t)w*h>0x3200 || block>=w*h) return false;
+  if (orientation<2 ? block/w+3>=h : block%w+3>=w) return true;
   for (unsigned i=0; i<r->door_count; ++i) if (r->door_blocks[i]==block) return true;
   if (r->door_count==128) { fail(r,"resident door capacity",block); return false; }
   r->door_blocks[r->door_count]=(uint16_t)block;
@@ -999,7 +1005,10 @@ void SmRoomRuntimePromote(const SmRoomRuntime *r,uint8_t ram[0x20000],uint16_t v
   if (r->actors && !entry) {
     memcpy(ram+0xe4c,r->ram+0xe4c,10);
     memcpy(ram+0xe84,r->ram+0xe84,0xf78-0xe84);
-    memcpy(ram+0xf78,r->ram+0xf78,0x18aa-0xf78);
+    /* The entry script owns the earthquake registers, even when the
+     * arriving enemy pool has already been simulated in the next room. */
+    memcpy(ram+0xf78,r->ram+0xf78,0x183e - 0xf78);
+    memcpy(ram+0x1842,r->ram+0x1842,0x18aa-0x1842);
     memcpy(ram+0x7000,r->ram+0x7000,0x2800);
     memcpy(ram+0x198d,r->ram+0x198d,0x1c23-0x198d);
     promote_enemy_graphics(r,vram);
@@ -1011,7 +1020,12 @@ void SmRoomRuntimePromote(const SmRoomRuntime *r,uint8_t ram[0x20000],uint16_t v
     }
     /* Restore the room's running liquid/animation phase after entry setup;
      * the native loader retains ownership of its DMA channels and scripts. */
-    memcpy(ram+0x195c,r->ram+0x195c,0x198d-0x195c);
+    /* Door-specific FX may select a different liquid (or no liquid).
+     * Never replace that choice with a preview of a different entrance. */
+    if (word(ram+0x196e)==word(r->ram+0x196e) &&
+        word(ram+0x1964)==word(r->ram+0x1964) &&
+        word(ram+0x196a)==word(r->ram+0x196a))
+      memcpy(ram+0x195c,r->ram+0x195c,0x198d-0x195c);
     memcpy(ram+0x1e79,r->ram+0x1e79,0x1f4b-0x1e79);
     for (unsigned i=0; i<6; ++i) {
       unsigned destination=word(r->ram+0x1f3d+2*i)*2,bytes=word(r->ram+0x1f31+2*i);
