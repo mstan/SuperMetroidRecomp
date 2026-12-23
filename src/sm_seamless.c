@@ -199,7 +199,11 @@ bool SmSeamlessDoor(uint32_t *inputs) {
   if ((definition[2]&0x80) || word(definition)!=p.room) return true;
   unsigned arrival_phase=SmRoomsDoorPhase((uint16_t)door);
   bool upward_arrival=crossing && (definition[3]&3)==3 && SmDoorHasArrivalCap(definition[3]);
-  bool defer_arrival=upward_arrival;
+  /* A single-faced exit has no matching PLM to animate the opposite
+   * cap before entry. Open it after promotion, or the preview restores
+   * the closed blocks over the loader's freshly opened passage. */
+  bool defer_arrival=upward_arrival || (crossing && SmDoorHasArrivalCap(definition[3]) &&
+      arrival_phase!=SM_DOOR_OPEN && arrival_phase!=SM_DOOR_OPENING);
   EntryBus b={0}; b.bus=g_cpu;
   b.cpu=interp816_init(&b,read_entry,write_entry); if (!b.cpu) return false;
   uint8_t *previous=malloc(0x20000); uint16_t *previous_vram=malloc(0x10000);
@@ -254,6 +258,10 @@ bool SmSeamlessDoor(uint32_t *inputs) {
       put(0xaf6,sx<min_x ? min_x : clamp(sx,p.width-min_x));
       put(0xafa,sy<min_y ? min_y : clamp(sy,p.height-min_y));
     }
+    /* Keep the running escape quake when the item room hands off to
+     * Speed Booster Hall. A fresh corridor has no pickup event of its own. */
+    if (word(previous+0x79b)==0xad1b && p.room==0xacf0 && word(previous+0x1840) && !word(g_ram+0x1840))
+      memcpy(g_ram+0x183e,previous+0x183e,4);
     put(0xb10,word(g_ram+0xaf6)); put(0xb14,word(g_ram+0xafa));
     put(0x911,clamp(cx,p.width-256)); put(0x915,clamp(cy,p.height-256));
     put(0x91d,0); put(0x91f,0); put(0x921,0); put(0x923,0);

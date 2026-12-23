@@ -1,4 +1,4 @@
-/* Map views share read-only cartridge facts. Only the optional offline
+/* Map views share read-only cartridge facts. The optional offline
  * minimap pause uses a guest hook; it skips the gameplay step at its normal
  * entry/epilogue and leaves interrupts/audio servicing to the stock runner. */
 #include "sm_map_plugin.h"
@@ -22,7 +22,7 @@ static int16_t layout[SM_WORLD_ROOMS][2];
 static bool ready,failed,area_enabled,world_enabled,mini_enabled;
 static bool world_open,world_closing,mini_open,mini_pause,registered;
 static uint16_t previous;
-static bool contrast,extra_scroll,compare;
+static bool contrast,extra_scroll,native_scroll,compare;
 typedef struct { int origin,offset,held; } EdgePan;
 static EdgePan pan_x,pan_y;
 static void ResetPan(void) {
@@ -132,7 +132,7 @@ static uint16_t Input(uint16_t buttons,const SnesModInputContext *context) {
   if (!MapPresentation(ram) || world_open) ResetPan();
   if (area_enabled && MapPage(ram) && !world_open) {
     compare=(buttons&SNES_PAD_SELECT)!=0;
-    if (extra_scroll && !compare) {
+    if (extra_scroll && !native_scroll && !compare) {
       buttons=PanAxis(&pan_x,W(ram,0xb1),buttons,SNES_PAD_LEFT,SNES_PAD_RIGHT);
       buttons=PanAxis(&pan_y,W(ram,0xb3),buttons,SNES_PAD_UP,SNES_PAD_DOWN);
     }
@@ -242,6 +242,24 @@ static void Draw(uint32_t *pixels,int stride,int width,int height,int stage_x,co
     Text(pixels,stride,height,stage_x+184,26,"X WORLD",0xffa9c7e8);
   }
 }
+/* $82:9F42 follows the last of four freshly measured extents. Extend
+ * both ends equally so centering, arrows, icons and panning all use the
+ * native coordinates. The file-select map also measures these bounds. */
+uint32 SmMapBoundsHook(CpuState *cpu,uint32 pc24) {
+  (void)pc24;
+  unsigned state=W(cpu->ram,0x998);
+  if (!native_scroll || state<12 || state>15) return 0;
+  for (unsigned i=0x5ac;i<=0x5b2;i+=2) {
+    uint16_t limit=(uint16_t)(W(cpu->ram,i)+((i&2) ? 8 : -8));
+    cpu->ram[i]=(uint8_t)limit;
+    cpu->ram[i+1]=(uint8_t)(limit>>8);
+  }
+  return 0;
+}
+static void ScrollActivate(void) {
+  static const uint32_t pc[]={0x829f42};
+  native_scroll=SmModArmHooks("larger-map-scroll",pc,1)!=0;
+}
 uint32 SmMapPauseHook(CpuState *cpu,uint32 pc24) {
   return Frozen(cpu->ram) ? (pc24&0xff0000u)|0x8bb7 : 0;
 }
@@ -273,13 +291,14 @@ static void MiniActivate(void) {
 }
 static void Reset(void) {
   ready=failed=area_enabled=world_enabled=mini_enabled=world_open=world_closing=mini_open=mini_pause=registered=false;
-  ResetPan(); contrast=extra_scroll=false;
+  ResetPan(); contrast=extra_scroll=native_scroll=false;
   previous=0; pan_tick=0; zoom=1; free(backdrop); backdrop=NULL; backdrop_count=0; backdrop_width=backdrop_height=0;
   memset(&map_art,0,sizeof(map_art));
   timeline=RtlStateGeneration();
 }
 SNES_MOD_CONSTRUCTOR(sm_register_map_plugins) {
   snes_mod_register_reset_callback(Reset);
+  snes_mod_register_activation_plugin("super-metroid.map-hud.larger-map-scroll",ScrollActivate);
   snes_mod_register_activation_plugin("super-metroid.map-hud.pause-map",AreaActivate);
   snes_mod_register_activation_plugin("super-metroid.map-hud.world-map",WorldActivate);
   snes_mod_register_activation_plugin("super-metroid.map-hud.minimap",MiniActivate);
