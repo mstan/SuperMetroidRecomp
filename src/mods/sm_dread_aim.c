@@ -26,10 +26,10 @@ static unsigned Angle(unsigned pose) {
   unsigned dir=SmModReadRom16(0x91b62b+pose*8)>>8;
   return dir<5 ? dir : dir<10 ? 9-dir : 2;
 }
-static void Release(uint8_t *r) {
+static void ReleaseLock(uint8_t *r,bool adjust) {
   unsigned lock=W(r,Lock),type=r[Movement];
   bool air=type==2 || type==3 || type==6 || type==0x14 || type==0x17 || type==0x18;
-  if (enabled && air && (lock&(Locked|Air))==(Locked|Air)) {
+  if (adjust && air && (lock&(Locked|Air))==(Locked|Air)) {
     /* Native mode1 moves opposite the current facing while decelerating.
      * Keep physical direction when aim and momentum face opposite ways. */
     P(r,Base,W(r,Speed)&SpeedMask);P(r,BaseSub,W(r,SpeedSub));
@@ -37,12 +37,35 @@ static void Release(uint8_t *r) {
   }
   P(r,Lock,0);P(r,Speed,0);P(r,SpeedSub,0);
 }
+static void Release(uint8_t *r) { ReleaseLock(r,enabled); }
+/* The unit going off (its checks stopped holding) ends a lock in flight the
+ * same way releasing the shoulder does, before guest code resumes. */
+static bool was_live;
+static void UnitChanged(bool live,const char *reason) {
+  (void)reason;
+  if (!live && was_live) ReleaseLock(g_ram,true);
+  was_live=live;
+}
 void SmDreadAimConfigure(bool active,unsigned native_shoulder) {
   Release(g_ram);
-  enabled=active;shoulder=native_shoulder==0x20 ? 0x20 : 0x10;
+  shoulder=native_shoulder==0x20 ? 0x20 : 0x10;
   if (active) {
     static const uint32_t hooks[]={0x9181a9,0x908ea9,0x908eda,0x908ede};
-    SmModArmHooks("Dread shoulder aim",hooks,sizeof(hooks)/sizeof(*hooks));
+    /* The pose table it reads (direction per pose, 8 bytes each) and the
+     * three words the original never uses that hold the lock. */
+    static const SnesModDataRange data[]={{0x91B62B,0xFC*8+2}};
+    static const SnesModRamRange scratch[]={{0x7E0AA4,0x7E0AA5},{0x7E0B2A,0x7E0B2B},{0x7E0B38,0x7E0B39}};
+    /* Part of the dread-shoulders scheme (sm_controls_plugin.c), which
+     * requires it back: without that scheme's input mapping the lock would
+     * fight the native shoulder aim. */
+    static const char *const needs[]={"dread-shoulders"};
+    SmModUnit unit={.name="Dread shoulder aim",.hooks=hooks,.hook_count=sizeof(hooks)/sizeof(*hooks),
+        .data=data,.data_count=1,.scratch=scratch,.scratch_count=3,
+        .live=&enabled,.on_change=UnitChanged,.needs=needs,.need_count=1};
+    SmModArmUnit(&unit);
+  } else {
+    SmModWithdrawUnit("Dread shoulder aim");
+    enabled=was_live=false;
   }
 }
 static void Reset(void) { SmDreadAimConfigure(false,0x10); }

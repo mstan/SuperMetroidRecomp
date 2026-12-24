@@ -81,6 +81,8 @@ bool SmRoomRuntimeCaptureActive(SmRoomRuntime *room,const uint8_t ram[0x20000],c
 bool SmRoomRuntimeEntryOnly(const SmRoomRuntime *room,const uint8_t ram[0x20000]);
 void SmRoomRuntimePromote(const SmRoomRuntime *room, uint8_t ram[0x20000], uint16_t vram[0x8000]);
 bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *room,uint8_t ram[0x20000],bool *redraw);
+/* Why the last SmRoomRuntimePromoteDoors that returned false did so. */
+const char *SmRoomRuntimePromoteProblem(void);
 const uint8_t *SmRoomRuntimeRam(const SmRoomRuntime *room);
 const uint8_t *SmRoomRuntimeVram(const SmRoomRuntime *room);
 const char *SmRoomRuntimeError(const SmRoomRuntime *room);

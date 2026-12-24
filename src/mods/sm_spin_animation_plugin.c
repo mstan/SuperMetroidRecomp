@@ -19,7 +19,7 @@ uint32 SmSpinAnimationHook(CpuState *cpu,uint32 pc) {
 }
 static void activate(void) {
   static const uint32_t pcs[]={0x91f6bf,0x91f720,0x90844d};
-  SmModArmHooks("spin-jump-animation",pcs,3);
+  SmModArmHooksLive("spin-jump-animation",pcs,3,NULL);
 }
 SNES_MOD_CONSTRUCTOR(sm_register_spin_animation) {
   snes_mod_register_activation_plugin("super-metroid.movement.spin-jump-animation",activate);

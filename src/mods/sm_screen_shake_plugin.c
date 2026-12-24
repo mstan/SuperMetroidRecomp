@@ -102,12 +102,16 @@ static void SmScreenShakeActivate(void) {
   g_off = !strcmp(level, "off");
   g_divisor = !strcmp(level, "quarter") ? 4 : 2;
   static const uint32_t hooks[] = {0xA086A5, 0x86843C};
-  size_t armed = SmModArmHooks("screen-shake", hooks, 2);
   /* Strong quakes also give every enemy an indivisible one-pixel jitter.
    * That amplitude rounds to zero at Quarter, just like the table offsets. */
-  bool threshold = (!g_off && g_divisor!=4) || snes_mod_operand_set(0xA08705, 0x7FFF);
-  fprintf(stderr, "[mods] screen shake %s: %zu/2 hooks, threshold %s\n",
-          level, armed, threshold ? "ok" : "FAILED");
+  static const uint32_t kThreshold[] = {0xA08705};
+  static const uint16_t kThresholdValue[] = {0x7FFF};
+  bool with_threshold = g_off || g_divisor == 4;
+  SmModUnit unit = {.name = "screen-shake", .hooks = hooks, .hook_count = 2,
+                    .operands = kThreshold, .values = kThresholdValue,
+                    .operand_count = with_threshold ? 1 : 0};
+  SmModArmUnit(&unit);
+  SmModSummary("screen-shake", "%s", level);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_screen_shake_plugin) {

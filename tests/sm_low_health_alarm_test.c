@@ -14,10 +14,12 @@ const char *SmModOption(SmModValue *out,const char *package,const char *feature,
   (void)package;(void)feature;(void)option;(void)fallback;
   snprintf(out->text,sizeof(out->text),"%s",mode);return out->text;
 }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t count) {
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t count) {
   assert(!strcmp(name,"low-health-alarm") && count==4 && pcs[0]==0x90ea98 && pcs[3]==0x90f339);
   armed=(unsigned)count;return count;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 #include "../src/mods/sm_low_health_alarm_plugin.c"
 
 int main(void) {

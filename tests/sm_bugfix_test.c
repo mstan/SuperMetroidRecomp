@@ -30,12 +30,18 @@ int snes_mod_register_activation_plugin(const char *id, SNESModActivationCallbac
   return 1;
 }
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) { reset = fn; return 1; }
-bool SmModOptionBool(const char *pkg, const char *feature, const char *option, bool fallback) {
-  (void)pkg; (void)feature; (void)option; (void)fallback; return options;
+/* Every switch offered and on, or offered and off. A switch the catalog
+ * does not offer is off (SmModSwitch): `withheld` names one such switch. */
+static const char *withheld;
+bool SmModSwitch(const char *pkg, const char *feature, const char *option) {
+  (void)pkg; (void)feature;
+  return options && !(withheld && !strcmp(option, withheld));
 }
-size_t SmModArmHooks(const char *name, const uint32_t *pcs, size_t n) {
+static size_t TestArmHooks(const char *name, const uint32_t *pcs, size_t n) {
   (void)name; assert(n && pcs); arms += (unsigned)n; return n;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 uint16_t SmModReadRom16(uint32_t pc) { assert(pc == 0x82BF04); return 1; }
 static uint8_t ram[0x20000];
 static void Put(unsigned a, uint16_t v) { ram[a] = (uint8_t)v; ram[a+1] = (uint8_t)(v >> 8); }
@@ -45,6 +51,14 @@ int main(void) {
   assert(bugs && reserves && reset);
   options = false; bugs(); reserves(); assert(!arms);
   options = true; bugs(); reserves(); assert(arms == 28);
+  /* A fixed-content catalog without the ship-save fix (4 hooks): not armed. */
+  arms = 0; withheld = "ship-save"; bugs(); reserves(); assert(arms == 24);
+  /* The run report says which halves of the automatic refill are on. */
+  assert(!strcmp(sm_test_summary[0], "reserve-tanks/auto-refill") &&
+         !strcmp(sm_test_summary[1], "no-heat-damage, keep-iframes"));
+  withheld = "keep-iframes"; reserves(); assert(!strcmp(sm_test_summary[1], "no-heat-damage"));
+  withheld = "no-heat-damage"; reserves(); assert(!strcmp(sm_test_summary[1], "keep-iframes"));
+  withheld = NULL; reserves();
   CpuState c = {0}; c.ram = ram; c.S = 0x1ff9; c.DB = 0x7e;
   c.X = 10; assert(SmFixScrewMenuHook(&c, 0x82B4C4) == 0x82B4BA);
   c.X = 12; assert(!SmFixScrewMenuHook(&c, 0x02B4C4));

@@ -103,6 +103,14 @@ static struct {
   bool instant_doors;
   bool spin_hazards;
 } g;
+/* The feature flags above (shot_blocks, frozen, magnet, bomb_limit, ...) are
+ * each unit's live state (sm_mod_support.h), written by the engine's
+ * decision. Hooks shared with another owner (the body dispatch hooks: room
+ * collision, shot blocks, instant doors; the fire geyser: connected rooms,
+ * spin hazards) fire while any owner holds them, so their callbacks gate on
+ * these flags: a unit that is off never acts. */
+#define SHOT_BLOCKS_ON (g.shot_blocks)
+#define INSTANT_DOORS_ON (g.instant_doors)
 
 /* ── screw-attack ─────────────────────────────────────────────────────── */
 
@@ -123,26 +131,36 @@ static uint8_t DoorRead(void *context,uint32_t address) {
   (void)context;return (uint8_t)SmModReadRom16(address);
 }
 uint32 SmCombatShotBlockDispatchHook(CpuState *cpu, uint32 pc24) {
-  if (SmConnectedRoomsEnabled() && g_sm_video.seamless) {
+  if (SmSeamlessEnabled()) {
     /* CheckColl's PHX preserves the original byte index even when a native
      * extension block moves cur_block_index to a remote anchor. */
     unsigned index=cpu->ram[(cpu->S+1)&65535] | cpu->ram[(cpu->S+2)&65535]<<8;
-    int collision=SmRoomCollisionBody(cpu->ram,(pc24&65535)==0x9527,index>>1);
-    if (collision>=0) { cpu->X=(uint16_t)collision; return 0; }
+    SmRoomsSlope slope;SmRoomCollisionEndSlope(cpu->ram);
+    int collision=SmRoomCollisionBody(cpu->ram,(pc24&65535)==0x9527,index>>1,&slope);
+    if (collision==SM_COLLISION_SLOPE) {
+      if (SmRoomCollisionLendSlope(cpu->ram,&slope)) { cpu->X=2;return 0; }
+      collision=16;
+    }
+    /* A solid cell of the neighbour: the reaction of type 14, which the
+     * original answers exactly like type 8 (tables $94:94D5/94F5). Only type
+     * 8 may look at the block itself, and $0DC4 is a cell of this room. */
+    if (collision>=0) { cpu->X=(uint16_t)(collision==16 ? 28 : collision); return 0; }
   }
   unsigned width=W(cpu,0x7a5),index=W(cpu,kCurBlock);
-  if (g.instant_doors && width && SmDoorOpeningBodyClear(DoorRead,NULL,cpu->ram,
+  if (INSTANT_DOORS_ON && width && SmDoorOpeningBodyClear(DoorRead,NULL,cpu->ram,
       (int)(index%width),(int)(index/width))) { cpu->X=0;return 0; }
-  if (g.shot_blocks && cpu->X == 0x18 && Breaking(cpu) && BreakableShotBlock(cpu))
+  if (SHOT_BLOCKS_ON && cpu->X == 0x18 && Breaking(cpu) && BreakableShotBlock(cpu))
     cpu->X = 0x1E;                                   /* bomb block handler */
   return 0;
 }
-bool SmCombatShotBlockDispatchActive(void) { return g.shot_blocks || g.instant_doors; }
+bool SmCombatShotBlockDispatchActive(void) {
+  return SHOT_BLOCKS_ON || INSTANT_DOORS_ON;
+}
 
 /* BlockColl_{Horiz,Vert}_BombBlock: JSL SpawnPLM with A = the PLM. */
 uint32 SmCombatShotBlockPlmHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
-  if (g.shot_blocks && BreakableShotBlock(cpu))
+  if (SHOT_BLOCKS_ON && BreakableShotBlock(cpu))
     cpu->A = SmModReadRom16(0x949EA6 + 2u * cpu->ram[kBts + W(cpu, kCurBlock)]);
   return 0;
 }
@@ -341,34 +359,45 @@ uint32 SmAutoChargeFlareHook(CpuState *cpu, uint32 pc24) {
 
 /* ── activation ───────────────────────────────────────────────────────── */
 
-#define ARM(name, ...) do {                                                  \
+#define ARM(live_, name_, ...) do {                                         \
     static const uint32_t pcs_[] = {__VA_ARGS__};                            \
-    size_t n_ = sizeof(pcs_) / sizeof(pcs_[0]);                              \
-    size_t armed_ = SmModArmHooks(name, pcs_, n_);                           \
-    fprintf(stderr, "[mods] %s: %zu/%zu hooks\n", name, armed_, n_);         \
+    SmModUnit unit_ = {.name = name_, .hooks = pcs_,                         \
+        .hook_count = sizeof(pcs_) / sizeof(pcs_[0]), .live = (live_)};      \
+    SmModArmUnit(&unit_);                                                    \
   } while (0)
 
+/* Original ROM tables read at fixed addresses (each read is cited above). */
+static const SnesModDataRange kShotBlockPlms[] = {{0x949EA6, 16}};   /* PLM per BTS 0-7 */
+static const SnesModDataRange kComboTables[] = {
+  {0x90DD05, 56},   /* HUD selection handler per movement type (28) */
+  {0x90CC21, 32},   /* power bomb cost per beam combination (16) */
+};
+static const uint32_t kGrappleInactive[] = {0x9BC4F0};   /* compared with $0D32 */
+
 static void SmScrewAttackActivate(void) {
-  g.shot_blocks = SmModOptionBool(PACKAGE, "screw-attack", "shot-blocks", true);
-  g.frozen = SmModOptionBool(PACKAGE, "screw-attack", "frozen-enemies", true);
+  bool shot_blocks = SmModOptionBool(PACKAGE, "screw-attack", "shot-blocks", true);
+  bool frozen = SmModOptionBool(PACKAGE, "screw-attack", "frozen-enemies", true);
   g.with_speed = SmModOptionBool(PACKAGE, "screw-attack", "speed", true);
-  fprintf(stderr, "[mods] screw attack: shot blocks %s, frozen enemies %s, speed %s\n",
-          g.shot_blocks ? "on" : "off", g.frozen ? "on" : "off",
-          g.with_speed ? "on" : "off");
-  if (g.shot_blocks) ARM("screw-attack shot blocks", 0x949527, 0x94953E, 0x94933F, 0x94935E);
-  if (g.frozen) ARM("screw-attack frozen enemies", 0xA0AA24);
+  if (shot_blocks) {
+    static const uint32_t pcs[] = {0x949527, 0x94953E, 0x94933F, 0x94935E};
+    SmModUnit unit = {.name = "screw-attack shot blocks", .hooks = pcs, .hook_count = 4,
+        .data = kShotBlockPlms, .data_count = 1, .live = &g.shot_blocks};
+    SmModArmUnit(&unit);
+  }
+  if (frozen) ARM(&g.frozen, "screw-attack frozen enemies", 0xA0AA24);
+  if (shot_blocks) SmModSummary("screw-attack shot blocks", "speed booster %s", g.with_speed ? "too" : "not");
+  if (frozen) SmModSummary("screw-attack frozen enemies", "speed booster %s", g.with_speed ? "too" : "not");
 }
 
 static void SmItemMagnetActivate(void) {
   SmModValue charge, strength;
   SmModOption(&charge, PACKAGE, "item-magnet", "charge", "charging");
   SmModOption(&strength, PACKAGE, "item-magnet", "strength", "normal");
-  g.magnet = true;
   g.magnet_charge = !strcmp(charge.text, "full") ? 60 : 1;
   g.magnet_step = !strcmp(strength.text, "weak") ? 0x10000u
                 : !strcmp(strength.text, "strong") ? 0x40000u : 0x20000u;
-  fprintf(stderr, "[mods] item magnet: %s, %s\n", charge.text, strength.text);
-  ARM("item-magnet", 0x86EFE0);
+  ARM(&g.magnet, "item-magnet", 0x86EFE0);
+  SmModSummary("item-magnet", "%s, %s", charge.text, strength.text);
 }
 
 static int IntOption(const char *feature, const char *option, int fallback, int lo, int hi) {
@@ -383,32 +412,45 @@ static int IntOption(const char *feature, const char *option, int fallback, int 
 }
 
 static void SmBombLimitActivate(void) {
-  g.bomb_limit = true;
   g.bombs = (uint16_t)IntOption("bomb-limit", "bombs", 8, 5, 10);
   g.bomb_interval = (uint16_t)IntOption("bomb-limit", "interval", 8, 2, 16);
-  fprintf(stderr, "[mods] bomb limit: %u, %u frames apart\n", g.bombs, g.bomb_interval);
-  ARM("bomb-limit", 0x90C0F3, 0x90BFCF, 0x90C039, 0x90ADB7, 0x90C017,
+  ARM(&g.bomb_limit, "bomb-limit", 0x90C0F3, 0x90BFCF, 0x90C039, 0x90ADB7, 0x90C017,
       0xA0A26A, 0xA0A290, 0xA09D6B, 0x86C1BF);
+  SmModSummary("bomb-limit", "%u bombs, %u frames apart", g.bombs, g.bomb_interval);
 }
 
 static void SmBeamComboSelectActivate(void) {
-  g.combo_select = true;
-  ARM("beam-combo-select", 0x90C4E0, 0x90B843, 0x90CCC0);
+  static const uint32_t pcs[] = {0x90C4E0, 0x90B843, 0x90CCC0};
+  SmModUnit unit = {.name = "beam-combo-select", .hooks = pcs, .hook_count = 3,
+      .routines = kGrappleInactive, .routine_count = 1,
+      .data = kComboTables, .data_count = 2, .live = &g.combo_select};
+  SmModArmUnit(&unit);
 }
 
 static void SmAutoChargeActivate(void) {
-  g.auto_charge = true;
-  ARM("auto-charge", 0x90B83C, 0x90B857, 0x90BBE1);
+  static const uint32_t pcs[] = {0x90B83C, 0x90B857, 0x90BBE1};
+  SmModUnit unit = {.name = "auto-charge", .hooks = pcs, .hook_count = 3,
+      .routines = kGrappleInactive, .routine_count = 1,
+      .data = kComboTables, .data_count = 2, .live = &g.auto_charge};
+  SmModArmUnit(&unit);
 }
 
+/* The door PLM headers it recognises ($84:C842-$C8B4, 6 bytes apart). */
+static const SnesModDataRange kDoorPlmHeaders[] = {{0x84C842, 0x78}};
+static void InstantDoorsChanged(bool live, const char *reason) {
+  (void)reason;
+  SmRoomsSetInstantDoorCollision(live);
+}
 static void SmInstantDoorsActivate(void) {
-  g.instant_doors=true;SmRoomsSetInstantDoorCollision(true);
-  ARM("instant physical door opening",0x949527,0x94953e);
+  static const uint32_t pcs[] = {0x949527, 0x94953e};
+  SmModUnit unit = {.name = "instant physical door opening", .hooks = pcs, .hook_count = 2,
+      .data = kDoorPlmHeaders, .data_count = 1, .live = &g.instant_doors,
+      .on_change = InstantDoorsChanged};
+  SmModArmUnit(&unit);
 }
 bool SmCombatSpinHazardsActive(void) { return g.spin_hazards; }
 static void SmSpinHazardsActivate(void) {
-  g.spin_hazards=true;
-  ARM("spin through fire geysers",0xa0a07a);
+  ARM(&g.spin_hazards, "spin through fire geysers", 0xa0a07a);
 }
 static void SmCombatReset(void) { memset(&g, 0, sizeof(g));SmRoomsSetInstantDoorCollision(false); }
 

@@ -38,10 +38,20 @@ typedef struct SmVideoSettings {
 
 extern SmVideoSettings g_sm_video;
 
-/* Room simulation/traversal is independent of presentation width. */
-static inline bool SmConnectedRoomsEnabled(void) {
-  return g_sm_video.connected_rooms;
-}
+/* Room simulation/traversal is independent of presentation width. The
+ * setting asks for connected rooms; they run only while their feature unit
+ * holds on the loaded image (sm_host_units.h). The setting itself is never
+ * changed by that decision. */
+bool SmConnectedRoomsEnabled(void);
+/* Seamless doors: connected rooms plus the seamless setting and unit. */
+bool SmSeamlessEnabled(void);
+/* The video settings as presented this frame: the player's settings with the
+ * custom renderer's own features (widescreen width, presentation fps) cleared
+ * while the custom renderer unit is off -- e.g. on an image whose code
+ * differs where the renderer hooks in. The ONE accessor for everything that sizes or
+ * captures the picture (viewport, frame width, line capture, interpolation,
+ * netplay view profile); g_sm_video stays the player's saved choice. */
+SmVideoSettings SmVideoPresented(void);
 
 /* Where g_sm_video lives beside the executable. The launcher's Mods page and
  * the pause menu's Options tab both write it. */
@@ -54,6 +64,13 @@ typedef struct SmViewport {
 } SmViewport;
 
 typedef struct SmRect { int x, y, w, h; } SmRect;
+
+/* The viewport the host presents this frame (sm_host_units.c): from
+ * SmVideoPresented(), then the netplay activity and replay views, and never
+ * wider than stock while the custom renderer unit is off -- with the
+ * renderer off the host is handed the PPU's 256-pixel field, and a wider
+ * frame width would be read at the wrong stride. */
+SmViewport SmPresentedViewport(int drawable_w, int drawable_h);
 
 void SmVideoDefaults(SmVideoSettings *settings);
 const char *SmAspectName(SmAspect aspect);

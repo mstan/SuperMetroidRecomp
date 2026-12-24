@@ -66,6 +66,10 @@ int SmModItemPercent(const uint8_t *wram) {
 }
 
 static bool show_time,show_ammo,first_right;
+/* Live states (sm_mod_support.h). pause-stats mirrors CalcItemPercentageCount
+ * and its item/beam tables; weapon-colors recolours the HUD item icons the
+ * original HUD tilemap handler draws, by their original palette colours. */
+static bool stats_live,colors_live;
 
 static void Panel(uint32_t *pixels,int stride,int height,int left,int right,int y,
                   bool align_right,const char *text) {
@@ -78,7 +82,7 @@ static void Panel(uint32_t *pixels,int stride,int height,int left,int right,int 
 
 static void SmPauseStatsDraw(uint32_t *pixels, int stride, int width, int height,
                              int stage_x, const uint8_t *wram) {
-  if (!Paused(wram)) return;
+  if (!stats_live || !Paused(wram)) return;
   /* The full world map has a legend at the top and a free footer.
    * The native pages have a 256px frame even on a wide display. */
   bool world=SmMapFullScreen(wram);
@@ -104,6 +108,15 @@ static void SmPauseStatsActivate(void) {
   show_time=strcmp(mode,"ammo")!=0;
   show_ammo=strcmp(mode,"time")!=0;
   first_right=!strcmp(SmModOption(&option,PACKAGE,"pause-stats","side","left"),"right");
+  static const uint32_t routines[]={0x8BE627};
+  /* The item/beam tables it counts with, and the native page layout its
+   * readouts sit in: rows 6-7 (y 48-63, just under the area-name bar) of the
+   * map page frame ($B6:E000, to VRAM $3800 by LoadPauseScreenBaseTilemaps)
+   * and of the equipment page ($B6:E800, to $7E:3800). */
+  static const SnesModDataRange data[]={{0x8BE721,22},{0x8BE737,10},{0xB6E180,0x80},{0xB6E980,0x80}};
+  SmModUnit unit={.name="pause-stats",.routines=routines,.routine_count=1,
+                  .data=data,.data_count=4,.live=&stats_live};
+  SmModArmUnit(&unit);
   SmModOverlayRegisterPriority(SmPauseStatsDraw,20);
 }
 
@@ -111,7 +124,7 @@ static void SmPauseStatsActivate(void) {
  * selection flash, ammo digits, empty cells and other palettes win. */
 static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
                              int stage_x,const uint8_t *wram) {
-  if (Word(wram,kGameState)!=8 || !ScreenUp(wram) || height<23 ||
+  if (!colors_live || Word(wram,kGameState)!=8 || !ScreenUp(wram) || height<23 ||
       stage_x<0 || stage_x+200>width) return;
   static const struct { int x, width; uint32_t dark, fill, light; } slots[] = {
     { 80,24,0x481820,0xc03840,0xff8880}, /* missiles */
@@ -136,6 +149,14 @@ static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
 }
 
 static void WeaponColorsActivate(void) {
+  static const uint32_t routines[]={0x809B44};       /* HandleHudTilemap */
+  /* HUD tiles and tilemap, and the three icon colours it recolours by:
+   * BG palette 2 colours 8-10 of the initial palette ($9A:8050, copied to
+   * CGRAM by $82:82CE) -- 0x312129 / 0x734a52 / 0x9c6b7b above. */
+  static const SnesModDataRange data[]={{0x9AB200,0x2000},{0x80988B,0x100},{0x9A8050,6}};
+  SmModUnit unit={.name="weapon-colors",.routines=routines,.routine_count=1,
+                  .data=data,.data_count=3,.live=&colors_live};
+  SmModArmUnit(&unit);
   SmModOverlayRegister(WeaponColorsDraw);
 }
 

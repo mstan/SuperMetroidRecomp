@@ -19,6 +19,9 @@ static uint16_t button(const char *name) {
   return 0;
 }
 void SmGlobalControlsApply(uint8_t ram[0x20000]) {
+  /* `enabled` is the unit's live state (sm_mod_support.h): it writes the
+   * original's control words, which TranslateCustomControllerBindingsToDefault
+   * ($91:81F4) interprets. */
   if (!enabled || (ram[0x998]|ram[0x999]<<8)!=8) return;
   for (unsigned i=0;i<9;++i) {
     ram[addresses[i]]=(uint8_t)values[i];
@@ -33,7 +36,11 @@ static void activate(void) {
   }
   values[7]=SmModOptionBool("super-metroid.controls","global-game-controls","moonwalk",false);
   values[8]=SmModOptionBool("super-metroid.controls","global-game-controls","auto-cancel",false);
-  enabled=true;
+  static const uint32_t routines[]={0x9181F4};
+  static const SnesModRamRange state[]={{0x7E09B2,0x7E09BF},{0x7E09E4,0x7E09E5},{0x7E09EA,0x7E09EB}};
+  SmModUnit unit={.name="global-game-controls",.routines=routines,.routine_count=1,
+                  .state=state,.state_count=3,.live=&enabled};
+  SmModArmUnit(&unit);
 }
 static void reset(void) { enabled=false; }
 SNES_MOD_CONSTRUCTOR(sm_register_global_controls) {

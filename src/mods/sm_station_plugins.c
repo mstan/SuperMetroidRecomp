@@ -102,10 +102,18 @@ uint32 SmModAmmoStationMessage(CpuState *cpu, uint32 pc24) {
 }
 
 static void SmMissileStationActivate(void) {
-  size_t armed = 0, count = sizeof(kMissileStationHooks) / sizeof(kMissileStationHooks[0]);
-  for (size_t i = 0; i < count; ++i)
-    armed += snes_mod_hook_arm(kMissileStationHooks[i], true);
-  fprintf(stderr, "[mods] missile stations reload all ammo: %zu/%zu hooks\n", armed, count);
+  /* SmModAmmoStationMessage rewrites message $16's text row assuming the
+   * original: kMessageBoxDefs entry $16's tilemap pointer ($85:871F, read by
+   * WriteMessageTilemap at $85:82D3), the row itself ($85:930B, palette $3C,
+   * blank tile $4E), and the BG3 font it indexes -- letters A-Z at tiles
+   * $E0-$F9 and the blank at $4E of $9A:B200. */
+  static const SnesModDataRange kMessage[] = {
+    {0x85871F, 2}, {0x85930B, 0x22}, {0x9AC000, 26 * 16}, {0x9AB6E0, 16},
+  };
+  SmModUnit unit = {.name = "missile-station", .hooks = kMissileStationHooks,
+      .hook_count = sizeof(kMissileStationHooks) / sizeof(kMissileStationHooks[0]),
+      .data = kMessage, .data_count = sizeof(kMessage) / sizeof(kMessage[0])};
+  SmModArmUnit(&unit);
 }
 
 /* ── save stations ───────────────────────────────────────────────────── */
@@ -121,18 +129,11 @@ uint32 SmModSaveStationRefill(CpuState *cpu, uint32 pc24) {
 }
 
 static void SmSaveStationActivate(void) {
-  bool armed = snes_mod_hook_arm(0x848CF1, true);
-  fprintf(stderr, "[mods] save stations refill everything: %s\n", armed ? "armed" : "FAILED");
-}
-
-static void SmStationReset(void) {
-  for (size_t i = 0; i < sizeof(kMissileStationHooks) / sizeof(kMissileStationHooks[0]); ++i)
-    snes_mod_hook_arm(kMissileStationHooks[i], false);
-  snes_mod_hook_arm(0x848CF1, false);
+  static const uint32_t kHooks[] = {0x848CF1};
+  SmModArmHooksLive("save-station-refill", kHooks, 1, NULL);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_station_plugins) {
-  snes_mod_register_reset_callback(SmStationReset);
   snes_mod_register_activation_plugin("super-metroid.balance-fixes.missile-station",
                                       SmMissileStationActivate);
   snes_mod_register_activation_plugin("super-metroid.balance-fixes.save-station",

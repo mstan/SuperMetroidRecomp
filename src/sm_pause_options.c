@@ -6,6 +6,7 @@
 
 #include "sm_rom_glyphs.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "common_rtl.h"
@@ -14,6 +15,7 @@
 #include "snes_overlay_draw.h"
 #include "snes_runahead.h"
 #include "sm_video.h"
+#include "sm_host_units.h"
 #include "sm_activity.h"
 #include "variables.h"
 
@@ -387,6 +389,10 @@ static void GlowFooterLrReset(void) {
 }
 
 void SmPauseOptions_SetActive(bool active) {
+  /* The tab is a feature unit (sm_host_units.h): it draws the original's
+   * pause tiles, font and palette and steps its pause routines, so it opens
+   * only while those hold on the loaded image. */
+  if (active && !SmHostUnitLive(SM_HOST_PAUSE_TAB)) return;
   RecompRuntimeUi *ui = Ui();
   if (!ui || active == (recomp_runtime_ui_is_open(ui) != 0)) return;
   g_leave = false;
@@ -556,6 +562,15 @@ static void LeaveTo(uint16 target_label_mode) {
 }
 
 void SmPauseOptions_GuestTick(void) {
+  if (!SmHostUnitLive(SM_HOST_PAUSE_TAB)) {
+    /* The tab's unit is off (sm_host_units.h): a panel still up closes (a
+     * plain close, as when it went off between frame boundaries), and a host
+     * fade in flight keeps stepping on the guest's own words, so the screen
+     * always comes back to full brightness. */
+    if (SmPauseOptions_IsActive()) SmPauseOptions_SetActive(false);
+    FadeDriverStep();
+    return;
+  }
   static const struct { uint16 button; RecompRuntimeUiInput input; } kMenuButtons[] = {
     { kButton_Up,    RECOMP_RUNTIME_UI_INPUT_UP },
     { kButton_Down,  RECOMP_RUNTIME_UI_INPUT_DOWN },
@@ -718,7 +733,7 @@ static void DimToScreenBrightness(uint32_t *dst, int stride, int width, int heig
 /* Name the third tab where the original menu repeats the current page.
  * Leave its shoulder button and the other destination untouched. */
 bool SmPauseOptions_TabVisible(void) {
-  return GameState()>=14 && GameState()<=kGameState_UnpausingFadeOut &&
+  return SmHostUnitLive(SM_HOST_PAUSE_TAB) && GameState()>=14 && GameState()<=kGameState_UnpausingFadeOut &&
       !(Inidisp()&128) && (Inidisp()&15);
 }
 void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height) {
@@ -735,7 +750,8 @@ void SmPauseOptions_DrawTab(uint32_t *dst,int stride,int width,int height) {
 static void DrawPanel(uint32_t *dst, int stride, int width, int height);
 
 void SmPauseOptions_Render(uint32_t *dst, int stride, int width, int height) {
-  if (!dst || stride <= 0 || height <= 0 || !SmPauseOptions_IsActive()) return;
+  if (!dst || stride <= 0 || height <= 0 || !SmPauseOptions_IsActive() ||
+      !SmHostUnitLive(SM_HOST_PAUSE_TAB)) return;
   if (width > stride) width = stride;
   DrawPanel(dst, stride, width, height);
   const uint8 inidisp = Inidisp();
@@ -743,7 +759,18 @@ void SmPauseOptions_Render(uint32_t *dst, int stride, int width, int height) {
     DimToScreenBrightness(dst, stride, width, height);
 }
 
+/* The host feature unit behind a row, when its setting is on but the unit is
+ * off on the loaded image (sm_host_units.h): the reason, else NULL. */
+static const char *RowOffReason(const char *key) {
+  if (!strcmp(key, "widescreen") && g_sm_video.enhanced) return SmHostUnitOffReason(SM_HOST_RENDERER);
+  if (!strcmp(key, "fps") && g_sm_video.fps_enabled) return SmHostUnitOffReason(SM_HOST_RENDERER);
+  if (!strcmp(key, "connected_rooms") && g_sm_video.connected_rooms)
+    return SmHostUnitOffReason(SM_HOST_ROOMS);
+  return NULL;
+}
+
 static void DrawPanel(uint32_t *dst, int stride, int width, int height) {
+  const char *selected_off = NULL;
   /* Clip to the ROM game rect (256x224) with black margins. Width is the window
    * width, which may be larger due to widescreen; extra margin is half the
    * difference. */
@@ -799,10 +826,16 @@ static void DrawPanel(uint32_t *dst, int stride, int width, int height) {
                            game_width - 28 - indent, 12, COL_SELBG);
       snes_ovl_draw_text(dst, stride, height, extra + 18 + indent, row_y,
                          row.label, label_col, 1);
-      if (row.item->type != RECOMP_RUNTIME_UI_ACTION && row.value[0])
+      /* A setting that is on but whose feature unit does not hold on the
+       * loaded image shows N/A; the selected one names the reason below. */
+      const char *off = RowOffReason(row.item->key);
+      const char *value = off ? "N/A" : row.value;
+      if (off) value_col = COL_DIM;
+      if (sel) selected_off = off;
+      if (row.item->type != RECOMP_RUNTIME_UI_ACTION && value[0])
         snes_ovl_draw_text(dst, stride, height,
-                           extra + game_width - 18 - TextLen(row.value) * 8, row_y,
-                           row.value, value_col, 1);
+                           extra + game_width - 18 - TextLen(value) * 8, row_y,
+                           value, value_col, 1);
     }
   }
 
@@ -818,4 +851,9 @@ static void DrawPanel(uint32_t *dst, int stride, int width, int height) {
   HighlightFooterTab();
   SmRomPauseFooterDraw(dst, stride, width, height, extra, game_height - 24);
   DrawFooterGlow(dst, stride, width, height, extra, game_height - 24);
+  if (selected_off) {
+    char line[33];
+    snprintf(line, sizeof(line), "%s", selected_off);
+    snes_ovl_draw_text(dst, stride, height, extra, game_height - 8, line, COL_DIM, 1);
+  }
 }

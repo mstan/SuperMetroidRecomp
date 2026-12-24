@@ -310,15 +310,32 @@ uint32 SmFixReserveManualDeselectHook(CpuState *cpu, uint32 pc24) {
 typedef struct {
   const char *option;
   uint32_t pcs[4];
+  const SnesModDataRange *data; size_t data_count;   /* ROM it assumes */
 } Fix;
 
-static size_t ArmFix(const char *feature, const Fix *fix) {
+/* Each fix is its own unit. Their hooks are not shared, so a callback only
+ * runs while its unit is live; `data` lists ROM words a fix reads itself. */
+static void ArmFixData(const char *feature, const Fix *fix, const SnesModDataRange *data,
+                       size_t data_count) {
   size_t n = 0;
   while (n < 4 && fix->pcs[n]) ++n;
   char name[96];
   snprintf(name, sizeof(name), "%s/%s", feature, fix->option);
-  return SmModArmHooks(name, fix->pcs, n);
+  SmModUnit unit = {.name = name, .hooks = fix->pcs, .hook_count = n,
+                    .data = data, .data_count = data_count};
+  SmModArmUnit(&unit);
 }
+static void ArmFix(const char *feature, const Fix *fix) {
+  ArmFixData(feature, fix, fix->data, fix->data_count);
+}
+
+/* suit-pickup-palette recognises the six suit PLMs by their pickup
+ * instruction's argument address (SuitPlmArgument): each is PlmInstr_
+ * PickupEquipmentAndShowMessage ($88F3) with Varia ($0001) / Gravity ($0020)
+ * at that address. */
+static const SnesModDataRange kSuitPlmArgs[] = {
+  {0x84E2C8, 4}, {0x84E2FD, 4}, {0x84E725, 4}, {0x84E767, 4}, {0x84EC2F, 4}, {0x84EC77, 4},
+};
 
 static const Fix kBugFixes[] = {
   {"screw-attack-menu", {0x82B4C4}},
@@ -332,19 +349,18 @@ static const Fix kBugFixes[] = {
   {"screw-iframes", {0xA0A096, 0xA09A90}},
   {"ws-ghost-position", {0xA89C13, 0xA89D45, 0xA89DC3, 0xA89DCD}},
   {"sprite-objects", {0xB4BDA3}},
-  {"suit-pickup-palette", {0x8488F6, 0x8488FF}},
+  {"suit-pickup-palette", {0x8488F6, 0x8488FF}, kSuitPlmArgs, 6},
   {"ship-save", {0x8580CD, 0x858093, 0xA2AB26, 0xA2AB40}},
 };
 
 static void SmBugFixesActivate(void) {
   unsigned on = 0, total = 0;
   for (size_t i = 0; i < sizeof(kBugFixes) / sizeof(kBugFixes[0]); ++i, ++total) {
-    if (!SmModOptionBool(PACKAGE, "bug-fixes", kBugFixes[i].option, true)) continue;
-    size_t n = 0;
-    while (n < 4 && kBugFixes[i].pcs[n]) ++n;
-    on += ArmFix("bug-fixes", &kBugFixes[i]) == n;
+    if (!SmModSwitch(PACKAGE, "bug-fixes", kBugFixes[i].option)) continue;
+    ArmFix("bug-fixes", &kBugFixes[i]);
+    ++on;
   }
-  fprintf(stderr, "[mods] vanilla bug fixes: %u/%u on\n", on, total);
+  (void)on; (void)total;   /* each fix is its own unit in the run report */
 }
 
 static void SmReserveTanksActivate(void) {
@@ -353,19 +369,24 @@ static void SmReserveTanksActivate(void) {
   static const Fix kKeep = {"keep-leftover", {0x82DC45, 0x82AF81}};
   static const Fix kAutoEntry = {"auto-refill", {0x82DC31}};
   static const Fix kManual = {"manual-control", {0x82AF52, 0x82AC52}};
-  if (SmModOptionBool(PACKAGE, "reserve-tanks", "pause-crash", true))
+  if (SmModSwitch(PACKAGE, "reserve-tanks", "pause-crash"))
     ArmFix("reserve-tanks", &kPause);
-  if (SmModOptionBool(PACKAGE, "reserve-tanks", "come-full", false))
+  if (SmModSwitch(PACKAGE, "reserve-tanks", "come-full"))
     ArmFix("reserve-tanks", &kFull);
-  g.reserve_keep = SmModOptionBool(PACKAGE, "reserve-tanks", "keep-leftover", true);
-  if (g.reserve_keep) ArmFix("reserve-tanks", &kKeep);
-  g.reserve_heat = SmModOptionBool(PACKAGE, "reserve-tanks", "no-heat-damage", true);
-  g.reserve_iframes = SmModOptionBool(PACKAGE, "reserve-tanks", "keep-iframes", true);
-  if (g.reserve_heat || g.reserve_iframes) ArmFix("reserve-tanks", &kAutoEntry);
-  g.reserve_manual = SmModOptionBool(PACKAGE, "reserve-tanks", "manual-control", false);
+  g.reserve_keep = SmModSwitch(PACKAGE, "reserve-tanks", "keep-leftover");
+  /* The manual refill step amount is read from the original at $82:BF04. */
+  static const SnesModDataRange kRefillStep[] = {{0x82BF04, 2}};
+  if (g.reserve_keep) ArmFixData("reserve-tanks", &kKeep, kRefillStep, 1);
+  g.reserve_heat = SmModSwitch(PACKAGE, "reserve-tanks", "no-heat-damage");
+  g.reserve_iframes = SmModSwitch(PACKAGE, "reserve-tanks", "keep-iframes");
+  if (g.reserve_heat || g.reserve_iframes) {
+    ArmFix("reserve-tanks", &kAutoEntry);
+    SmModSummary("reserve-tanks/auto-refill", "%s%s%s", g.reserve_heat ? "no-heat-damage" : "",
+                 g.reserve_heat && g.reserve_iframes ? ", " : "",
+                 g.reserve_iframes ? "keep-iframes" : "");
+  }
+  g.reserve_manual = SmModSwitch(PACKAGE, "reserve-tanks", "manual-control");
   if (g.reserve_manual) ArmFix("reserve-tanks", &kManual);
-  fprintf(stderr, "[mods] reserve tank fixes: keep %d heat %d iframes %d manual %d\n",
-          g.reserve_keep, g.reserve_heat, g.reserve_iframes, g.reserve_manual);
 }
 
 static void SmBugFixReset(void) { memset(&g, 0, sizeof(g)); }

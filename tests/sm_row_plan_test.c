@@ -44,7 +44,11 @@ static void native_preview_palette_fade(void) {
   for (unsigned i=0;i<sizeof(dark_phases)/sizeof(dark_phases[0]);++i) {
     put_word(0x99c,dark_phases[i]);native_preview_fade(test_ram,NULL,colors);
     for (unsigned c=0;c<32;++c) assert(colors[c]==0);
+    /* Neighbours beside the hardware picture go dark with it; resident
+     * native canvases keep their own presentation. */
     SmRoomScene scene={.version=4};native_preview_fade(test_ram,&scene,colors);
+    for (unsigned c=0;c<32;++c) assert(colors[c]==0);
+    scene.native=1;native_preview_fade(test_ram,&scene,colors);
     for (unsigned c=0;c<32;++c) assert(colors[c]==c);
   }
   /* Pausing retains the last door phase but fades through ordinary INIDISP. */

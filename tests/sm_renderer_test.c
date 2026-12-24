@@ -56,8 +56,9 @@ static void standalone_widescreen_foreground(void) {
   word(0x7a5,16);
   word(0x7a7,16);
   /* A solid tile meets the room boundary on the left. The corresponding
-   * right edge is air, and the row above has no continuation either. */
-  word(0x10002+2*64,0x8001);
+   * right edge is air, and the row above has no continuation either.
+   * A ship's wall continues; a natural one meets the dark backdrop. */
+  ram[0x79f]=3;word(0x10002+2*64,0x8001);
   word(0xa000+1023*8,3);
   ppu.inidisp=15;
   ppu.bgmode=1;
@@ -76,6 +77,11 @@ static void standalone_widescreen_foreground(void) {
   memcpy(center,output+64*342+43,sizeof(center));
   assert(SmRendererDraw(output,(SmViewport){.width=256,.extra=0},false,1));
   assert(!memcmp(center,output+64*256,sizeof(center)));
+  ram[0x79f]=0;BeginFixtureFrame(ram,100);
+  for (unsigned y=1;y<=224;++y) SmRendererCaptureLine(&ppu,y);
+  assert(SmRendererEndFrame(stock));
+  assert(SmRendererDraw(output,(SmViewport){.width=342,.extra=43},false,1));
+  assert((output[64*342]&0xffffff)==0 && !memcmp(center,output+64*342+43,sizeof(center)));
 }
 
 static void suit_acquisition_window(void) {
@@ -120,6 +126,35 @@ static void suit_acquisition_window(void) {
         }
       }
     }
+  }
+  ResetFixtureRenderer(); SmRendererSetRom(NULL,0);
+}
+
+/* An explosion beside the room's edge: its light goes on past the edge and
+ * ends where its circle ends, with the raster registers the game uses. */
+static void power_bomb_light(void) {
+  const SmViewport view={342,43,16.0/9,true};
+  for (unsigned off=0; off<2; ++off) {
+    ResetFixtureRenderer(); memset(ram,0,sizeof(ram));
+    memset(&ppu,0,sizeof(ppu)); memset(rom,0,sizeof(rom)); memset(stock,0,sizeof(stock));
+    SmRendererSetRom(rom,sizeof(rom));
+    word(0x998,8); word(0x7a5,16); word(0x7a7,16); word(0x592,off ? 0 : 0x8000);
+    word(0xce6,10+256); word(0x18f0,0x8eb2); word(0xcf2,0x9246); word(0x18d8,0x9800); word(0x18da,0xa101);
+    for (unsigned i=0; i<192; ++i) { rom[0x41246+i]=30; ram[0xc406+i]=0; ram[0xc506+i]=40; }
+    for (unsigned i=0; i<225; ++i) for (unsigned side=0; side<2; ++side) {
+      unsigned target=0xc406+i%192+side*256,offset=0x49800+3*i+side*0x901;
+      rom[offset]=0x81; rom[offset+1]=(uint8_t)target; rom[offset+2]=(uint8_t)(target>>8);
+    }
+    LatchFixtureState(ram);
+    ppu.inidisp=15; ppu.bgmode=1; ppu.fixedColor=0x17ff; ppu.cgwsel=2; ppu.cgadsub=0x37; ppu.windowsel=0x800800;
+    ppu.screenEnabled[1]=4; ppu.screenWindowed[1]=4; ppu.window2left=0; ppu.window2right=40;
+    BeginFixtureFrame(ram,1);
+    for (unsigned y=1; y<=224; ++y) SmRendererCaptureLine(&ppu,y);
+    assert(SmRendererEndFrame(stock)); assert(SmRendererDraw(output,view,false,1));
+    const uint32_t *row=output+100*view.width;
+    for (int x=-view.extra; x<0; ++x)
+      assert(row[view.extra+x]==(!off && x>=-20 ? 0xffff29u : 0u));
+    for (int x=256; x<256+view.extra; ++x) assert(!row[view.extra+x]);
   }
   ResetFixtureRenderer(); SmRendererSetRom(NULL,0);
 }
@@ -531,8 +566,9 @@ static void shared_hud_liquid_map(void) {
       assert(output[200 * view.width + x] == 0x00ff00);
     }
   }
-  /* The surface row must stop at the pool's solid bank. Test the native
-   * center as well as margins; the liquid body and open surface stay intact. */
+  /* The surface row is drawn over solid blocks as over open ones, in the
+   * native center and the margins alike: the original draws it over the whole
+   * room, and a pool may be filled with solid-type blocks. */
   word(0x196e,2);word(0x1962,201);ram[0x5e]=4;
   for (unsigned x=48;x<53;++x) word(0x10002+2*(12*128+x),0x8001);
   BeginFixtureFrame(ram,3);
@@ -543,7 +579,7 @@ static void shared_hud_liquid_map(void) {
   assert(SmRendererEndFrame(stock));
   for (unsigned v=0;v<sizeof(views)/sizeof(views[0]);++v) for (unsigned phase=0;phase<3;++phase) {
     SmViewport view=views[v];assert(SmRendererDraw(output,view,false,phase*.5));
-    assert(output[199*view.width+view.extra+8]==0);
+    assert(output[199*view.width+view.extra+8]==0xffffff);
     assert(output[199*view.width+view.extra+96]==0xffffff);
     assert(output[200*view.width+view.extra+8]==0x00ff00);
   }
@@ -551,9 +587,37 @@ static void shared_hud_liquid_map(void) {
   liquid->placement=(SmRoomPlacement){.width=2048,.height=256,.left=0,.top=0,.right=2048,.bottom=256};
   memcpy(liquid->ram,ram,sizeof(ram));memcpy(liquid->vram,ppu.vram,sizeof(liquid->vram));
   uint16_t layers[3];
-  assert(SmRoomSceneSample(liquid,776,199,768,0,layers) && !layers[2]);
+  assert(SmRoomSceneSample(liquid,776,199,768,0,layers) && layers[2]);
   assert(SmRoomSceneSample(liquid,864,199,768,0,layers) && layers[2]);
   free(liquid);
+  /* At the room's right edge the liquid stops with the room: surface, body and
+   * the colour of the rows the game left blank ($184E), which otherwise tints
+   * the margins as it tints the native view. */
+  uint16_t camera=(uint16_t)(ram[0x911]|ram[0x912]<<8);
+  for (unsigned y=0;y<8;++y) ppu.vram[0x4000+0x4e*8+y]=0xffff;
+  for (unsigned x=0;x<32;++x) ppu.vram[0x5800+18*32+x]=0x184e;
+  ppu.cgram[27]=3;
+  word(0x911,1792);BeginFixtureFrame(ram,3);
+  for (unsigned y=1;y<=224;++y) {
+    ppu.hScroll[2]=1797;ppu.vScroll[2]=y<192 ? 0 : 55;
+    SmRendererCaptureLine(&ppu,y);
+  }
+  assert(SmRendererEndFrame(stock));
+  for (unsigned v=0;v<sizeof(views)/sizeof(views[0]);++v) {
+    SmViewport view=views[v];if (view.extra<16) continue;
+    assert(SmRendererDraw(output,view,false,1));
+    assert(output[199*view.width+view.extra-8]==0xffffff);
+    assert(output[199*view.width+view.extra+248]==0xffffff);
+    assert(output[199*view.width+view.extra+264]==0);
+    for (int y=148;y<=210;y+=62) {
+      uint32_t inside=y==148 ? 0x180000 : 0x00ff00;
+      assert(output[y*view.width+view.extra-8]==inside);
+      assert(output[y*view.width+view.extra+248]==inside);
+      assert(output[y*view.width+view.extra+264]==0);
+    }
+  }
+  for (unsigned x=0;x<32;++x) ppu.vram[0x5800+18*32+x]=1;
+  ppu.cgram[27]=0;word(0x911,camera);
   /* A Power Bomb replaces this surface row with its color-math canvas.
    * A solid bank must not punch a bright fixed-color hole outside the blast. */
   word(0x592,0x8000);ppu.screenEnabled[0]=0;ppu.screenEnabled[1]=4;
@@ -573,6 +637,57 @@ static void shared_hud_liquid_map(void) {
     assert(output[199*view.width+view.extra+110]==0xffffff);
   }
   ResetFixtureRenderer(); memset(ram, 0, sizeof(ram)); memset(&ppu, 0, sizeof(ppu));
+}
+
+/* A room beside one with a liquid shows its own: none, or its own kind at its
+ * own height in its own colours, never the current room's running on. */
+static void neighbour_liquid(void) {
+  static const struct { unsigned own, type, at, surface; } cases[] = {
+      {2,0,0,0}, {4,0,0,0}, {6,0,0,0},                    /* it has none */
+      {2,2,0x1962,150}, {2,4,0x1962,60}, {4,6,0x195e,180}, /* it has its own */
+      {0,2,0x1962,150}, {0,6,0x195e,60}};                 /* only it has one */
+  for (unsigned c=0;c<sizeof(cases)/sizeof(cases[0]);++c) {
+    ResetFixtureRenderer();SmRendererSetRom(NULL,0);
+    memset(ram,0,sizeof(ram));memset(&ppu,0,sizeof(ppu));
+    word(0x998,8);word(0x79b,0x91f8);word(0x7a5,16);word(0x7a7,16);
+    ppu.inidisp=15;ppu.bgmode=1;ppu.bgTileAdr=0x400;ppu.bgXsc[2]=0x5a;ppu.screenEnabled[0]=4;
+    ppu.cgram[1]=0x7fff;ppu.cgram[2]=31<<5;ram[0x5e]=4;
+    SmRoomScene *scene=calloc(1,SmRoomSceneBytes(1));assert(scene);
+    *scene=(SmRoomScene){.version=4,.count=1,.root=0x91f8};
+    SmRoomImage *image=&scene->rooms[0];
+    image->placement=(SmRoomPlacement){.room=0x92fd,.state=0x9314,.x=256,
+        .width=256,.height=256,.left=256,.top=0,.right=512,.bottom=256};
+    image->ram[0x7a5]=image->ram[0x7a7]=16;image->ram[0x69]=4;image->ram[0x5e]=4;
+    image->ram[0x196e]=(uint8_t)cases[c].type;
+    if (cases[c].at) image->ram[cases[c].at]=(uint8_t)cases[c].surface;
+    image->ram[0xc003]=31<<2;image->ram[0xc004]=31;      /* its surface blue, its body red */
+    for (unsigned y=0;y<8;++y) {
+      ppu.vram[0x4008+y]=255;ppu.vram[0x4010+y]=0xff00;
+      image->vram[2*(0x4008+y)]=255;image->vram[2*(0x4010+y)+1]=255;
+    }
+    for (unsigned x=0;x<1024+32;++x) {
+      unsigned at=0x5be0+x,tile=x<32 ? 1 : 2;
+      ppu.vram[at]=cases[c].own ? (uint16_t)tile : 0;image->vram[2*at]=(uint8_t)tile;
+    }
+    if (cases[c].own) { word(0x196e,cases[c].own);word(0x1964,0x8000);word(cases[c].own==6 ? 0x195e : 0x1962,101); }
+    assert(SmRendererLatchRooms(scene));free(scene);
+    BeginFixtureFrame(ram,1);
+    for (unsigned y=1;y<=224;++y) { ppu.vScroll[2]=y<93 ? 0 : 155;SmRendererCaptureLine(&ppu,y); }
+    assert(SmRendererEndFrame(stock));
+    for (int extra=43;extra<=213;extra+=85) {
+      SmViewport view={256+2*extra,extra,4.0/3*(256+2*extra)/256,true};
+      assert(SmRendererDraw(output,view,false,1));
+      for (int y=40;y<224;++y) {
+        const uint32_t *row=output+y*view.width+view.extra;int line=y+1,at=(int)cases[c].surface;
+        uint32_t here=!cases[c].own || line<93 ? 0 : line<101 ? 0xffffff : 0x00ff00;
+        uint32_t there=!cases[c].type || line<at-8 ? 0 : line<at ? 0x0000ff : 0xff0000;
+        assert(row[8]==here && row[128]==here && row[247]==here);
+        assert(row[264]==there && row[256+extra-1]==there);
+        assert(row[-extra]==0 && row[-1]==0);            /* no room on this side */
+      }
+    }
+  }
+  assert(SmRendererLatchRooms(NULL));
 }
 
 static void mother_brain_beam_margins(void) {
@@ -1520,6 +1635,9 @@ static void continued_solid_foreground(void) {
   for (unsigned i=0;i<256;++i) word(0x10002+2*i,i%16>=8 ? 0x8081 : 0x83ff);
   for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x)
     word(0x10002+2*(y*16+x),y==0 || y==7 || x==7 ? 0x8001 : 0);
+  /* Structural walls (here a ship's) continue along their rows; a floor is
+   * never grown downwards. Row 12 starts with such a wall, row 13 does not. */
+  ram[0x79f]=3;word(0x10002+2*(12*16),0x8001);
   for (unsigned i=0;i<4;++i) word(0xa008+2*i,1);
   ppu.inidisp=15;ppu.bgmode=1;ppu.bgTileAdr=1;ppu.screenEnabled[0]=1;ppu.cgram[1]=31;
   for (unsigned y=0;y<8;++y) ppu.vram[4096+16+y]=255;
@@ -1529,7 +1647,7 @@ static void continued_solid_foreground(void) {
   *scene=(SmRoomScene){.version=4,.root=0x91f8,.count=1,.ownership=1,.root_width=256,.root_height=256};
   SmRoomImage *other=&scene->rooms[0];
   other->placement=(SmRoomPlacement){.room=0x9400,.state=0x940d,.x=256,.width=256,.height=256,.left=256,.top=0,.right=512,.bottom=256};
-  other->ram[0x7a5]=other->ram[0x7a7]=16;other->ram[0x69]=1;other->ram[0xc003]=0x7c;
+  other->ram[0x7a5]=other->ram[0x7a7]=16;other->ram[0x69]=1;other->ram[0xc003]=0x7c;other->ram[0x79f]=3;
   for (unsigned y=0;y<8;++y) other->vram[2*y]=255;
   const SmViewport view={342,43,16.0/9,true};
   for (unsigned frame=1;frame<=3;++frame) {
@@ -1551,6 +1669,7 @@ static void continued_solid_foreground(void) {
     assert(output[100*view.width+view.extra+48]==0); /* authored air remains exposed */
     assert(output[100*view.width+view.extra+200]==(frame==1 ? 0xff0000u : 0));
     assert(output[200*view.width+view.extra+48]==0xff0000); /* mixed-screen filler below the floor */
+    assert(output[215*view.width+view.extra+48]==0); /* under the floor only: the dark backdrop */
     assert(output[100*view.width+view.extra+260]==0x0000ff); /* real connected canvas wins */
   }
   /* Both allocations contain padding here. The connected room's blue wall
@@ -1591,10 +1710,12 @@ int main(int argc, char **argv) {
   native_center_provider();
   sight_mask_pixels();
   suit_acquisition_window();
+  power_bomb_light();
   hud_bottom_anchor();
   pause_menu_fade();
   hud_colour_math_margins();
   shared_hud_liquid_map();
+  neighbour_liquid();
   mother_brain_beam_margins();
   arena_exposure();
   resident_publication(argv[1]);

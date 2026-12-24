@@ -2,6 +2,7 @@
 #include "sm_room_runtime.h"
 #include "sm_room_preview.h"
 #include "sm_door.h"
+#include "sm_room_art.h"
 #include "sm_shot_view.h"
 #include "sm_activity.h"
 #include <stdio.h>
@@ -32,7 +33,38 @@ static SmRoomDoorEvent door_event;
 static SmRoomEnemyReaction enemy_reaction;
 static SmRoomScene *publication;
 static SmRoomImage *native_root;
+/* A neighbour whose own cartridge routines fail is left out for the rest of
+ * this visit to the root room: the game goes on, its place stays the ordinary
+ * margin, and it is not built again every frame. Part of the saved state, so a
+ * replay or rollback leaves out the same rooms. */
+enum { MAX_LEFT_OUT=32 };
+typedef struct RoomKey { uint16_t room,state; } RoomKey;
+static RoomKey left_out[MAX_LEFT_OUT];
+static unsigned left_out_count;
+static SmEprojLoan eproj_loan;
+SmEprojLoan *SmRoomsEprojLoan(void) { return &eproj_loan; }
 static unsigned word(const uint8_t *p) { return p[0] | p[1]<<8; }
+/* Each problem is said once per session (first sixteen kinds): a room that
+ * fails does so on every visit. */
+static unsigned problems;
+static void say_once(unsigned room,unsigned state,const char *why) {
+  ++problems;
+  static RoomKey said[16];static unsigned n;
+  for (unsigned i=0; i<n; ++i) if (said[i].room==room && said[i].state==state) return;
+  if (n==sizeof(said)/sizeof(*said)) return;
+  said[n++]=(RoomKey){(uint16_t)room,(uint16_t)state};
+  fprintf(stderr,"[sm-rooms] root=%04X neighbour=%04X state=%04X left out: %s%s\n",root,room,state,why,
+      n==sizeof(said)/sizeof(*said) ? " (further ones are not listed)" : "");
+}
+static bool is_left_out(unsigned room,unsigned state) {
+  for (unsigned i=0; i<left_out_count; ++i) if (left_out[i].room==room && left_out[i].state==state) return true;
+  return false;
+}
+static void leave_out(unsigned room,unsigned state,const char *why) {
+  say_once(room,state,why);
+  if (!is_left_out(room,state) && left_out_count<MAX_LEFT_OUT)
+    left_out[left_out_count++]=(RoomKey){(uint16_t)room,(uint16_t)state};
+}
 static uint8_t read_rom(void *unused, uint32_t a) {
   (void)unused; size_t offset=((a>>16)&127)*32768u+(a&32767);
   return (a&0x8000) && offset<rom_bytes ? rom[offset] : 255;
@@ -44,6 +76,7 @@ void SmRoomsReset(void) {
   pending_entry=false; transport_door=0;
   camera_dx=camera_dy=0; rebased=false;
   memset(links,0,sizeof(links)); link_count=0;
+  left_out_count=0;eproj_loan=(SmEprojLoan){0};
   free(publication); publication=NULL;
   free(native_root); native_root=NULL;
 }
@@ -53,6 +86,25 @@ void SmRoomsSetRom(const uint8_t *image, size_t bytes) {
 const SmRoomScene *SmRoomsScene(void) { return publication; }
 void SmRoomsSetDoorEvent(SmRoomDoorEvent event) { door_event=event; }
 void SmRoomsSetEnemyReaction(SmRoomEnemyReaction reaction) { enemy_reaction=reaction; }
+/* Remove every resident whose machine failed since the last sweep. Objects it
+ * owned elsewhere return to the room whose machine holds them. Only at a frame
+ * boundary: reactions in progress keep indices into the pool. */
+static void sweep_failed(void) {
+  for (unsigned i=0; i<count;) {
+    const char *why=SmRoomRuntimeError(residents[i].runtime);
+    if (!*why) { ++i;continue; }
+    unsigned room=residents[i].placement.room;
+    leave_out(room,residents[i].placement.state,why);
+    SmRoomRuntimeDestroy(residents[i].runtime);
+    residents[i]=residents[--count];memset(&residents[count],0,sizeof(residents[count]));
+    for (unsigned j=0; j<=count; ++j) {
+      WorldEntities *world=j<count ? &residents[j].world : &active_world;
+      world->open_rooms=0;   /* bits follow the pool's order; update_connections sets them */
+      for (unsigned k=0; k<WORLD_ENTITIES; ++k) if (world->slots[k].room==room)
+        world->slots[k].room=(uint16_t)(j<count ? residents[j].placement.room : root);
+    }
+  }
+}
 typedef struct DoorContext { const uint8_t *ram; SmRoomRuntime *runtime; unsigned room,state; int x,y; } DoorContext;
 static bool arrival_hatch_pending_body(const uint8_t *active,unsigned direction,unsigned cx,unsigned cy);
 static bool arrival_closure_deferred(const DoorContext *c,unsigned x,unsigned y) {
@@ -68,7 +120,19 @@ static bool door_change(const DoorContext *c,unsigned x,unsigned y,unsigned orie
       SmRoomRuntimeDoorOpen(c->runtime,x,y,orientation);
   return door_event && door_event(x,y,orientation,closing);
 }
-static bool mirror_doors(uint8_t active[0x20000]) {
+/* A coloured or grey hatch still waiting for its weapon or condition. */
+static bool hatch_locked(const DoorContext *c,unsigned x,unsigned y) {
+  unsigned block=2*(y*word(c->ram+0x7a5)+x);
+  for (unsigned i=0; i<40; ++i) if (word(c->ram+0x1c87+2*i)==block) {
+    unsigned header=word(c->ram+0x1c37+2*i);
+    if (header>=0xc842 && header<0xc8a2 && !((header-0xc842)%6)) return SmDoorPhase(read_rom,NULL,c->ram,x,y)==SM_DOOR_SHUT;
+  }
+  return false;
+}
+/* A hatch that cannot follow its partner keeps its own state: a neighbour's
+ * failure is swept, the active room's is reported once. Neither is retried
+ * until the partner's phase changes again. */
+static void mirror_doors(uint8_t active[0x20000]) {
   DoorContext contexts[SM_ROOM_RESIDENTS+1]={{active,NULL,word(active+0x79b),word(active+0x7bb),0,0}};
   for (unsigned i=0; i<count; ++i) {
     const SmRoomPlacement *p=&residents[i].placement;
@@ -99,7 +163,7 @@ static bool mirror_doors(uint8_t active[0x20000]) {
               b->y+(candidate->block_y/16+dy[back_dir]-(int)ry/16)*256==a->y) { reverse=candidate; ax=rx; ay=ry; break; }
         }
         if (!reverse || out->definition>=reverse->definition) continue;
-        if (next_count==MAX_LINKS) return false;
+        if (next_count==MAX_LINKS) { say_once(root,0,"more hatch pairs than fit");goto linked; }
         bool cap_a=SmDoorHasArrivalCap(reverse->direction),cap_b=SmDoorHasArrivalCap(out->direction);
         DoorLink current={out->definition,reverse->definition,(uint16_t)a->state,(uint16_t)b->state,
             (uint8_t)(cap_a ? SmDoorPhase(read_rom,NULL,a->ram,ax,ay) : SM_DOOR_OPEN),
@@ -139,13 +203,23 @@ static bool mirror_doors(uint8_t active[0x20000]) {
           /* A shot on the far face must never replace the active encounter's
            * special lock. Its own script waits for Bombs, then the boss bit. */
           bool encounter=false;
-          if (!target->runtime && target->room==0x9804 && !closing) {
+          if (!target->runtime && !closing && SmRoomIs(target->room,SM_ROLE_TORIZO_LOCK)) {
             unsigned block=2*(y*word(target->ram+0x7a5)+x);
             for (unsigned k=0;k<40;++k)
               if (word(target->ram+0x1c37+2*k)==0xbaf4 && word(target->ram+0x1c87+2*k)==block)
                 encounter=true;
           }
-          if (needs && !deferred && !encounter && !door_change(target,x,y,orientation,closing)) return false;
+          /* Nor does it unlock a hatch for a player who stands before the
+           * lock: a wave beam passes it and opens the free face behind, in
+           * the original too, and there the lock still holds. From the free
+           * side both open, as walking through does. */
+          int plane=dir<2 ? a->x+(out->block_x+(dir==0))*16 : a->y+(out->block_y+(dir==2))*16;
+          bool beyond=dir==0 ? px>=plane : dir==1 ? px<plane : dir==2 ? py>=plane : py<plane;
+          /* Both faces can be in one room: tell them apart by the way they face. */
+          bool far_face=orientation==(dir^1);
+          bool locked=!closing && far_face==beyond && hatch_locked(target,x,y);
+          if (needs && !deferred && !encounter && !locked && !door_change(target,x,y,orientation,closing) && !target->runtime)
+            say_once(target->room,1,"its hatch did not follow the neighbour's");
         }
         current.phase_a=(uint8_t)SmDoorPhase(read_rom,NULL,a->ram,ax,ay);
         current.phase_b=(uint8_t)SmDoorPhase(read_rom,NULL,b->ram,bx,by);
@@ -153,7 +227,8 @@ static bool mirror_doors(uint8_t active[0x20000]) {
       }
     }
   }
-  memcpy(links,next,next_count*sizeof(*next)); link_count=next_count; return true;
+linked:
+  memcpy(links,next,next_count*sizeof(*next)); link_count=next_count;
 }
 static bool planar_portal(const SmWorldDoor *d,SmRoomPlacement *p);
 bool SmRoomsPlanarDoor(uint16_t definition, SmRoomPlacement *destination) {
@@ -235,6 +310,20 @@ static bool planar_portal(const SmWorldDoor *d,SmRoomPlacement *p) {
     }
   }
   return false;
+}
+const char *SmRoomsNativeReason(uint16_t definition) {
+  unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n),*d=NULL;
+  for (unsigned i=0; i<n && !d; ++i) if (doors[i].definition==definition) d=&doors[i];
+  if (!d) return "not a door of the current room";
+  if (d->flags&0x80) return "an elevator or a scripted entrance";
+  if (d->destination==root) return "the door leads back into the same room";
+  if (d->block_x<0) return "no door in the room's level";
+  if (!d->reciprocal) return "no door leads back through the same place";
+  if (!planar_shape(d)) return "the door is not at the edge of its screen";
+  for (unsigned i=0; i<left_out_count; ++i) if (left_out[i].room==d->destination) return "the neighbour is left out";
+  for (unsigned i=0; i<count; ++i) if (residents[i].placement.room==d->destination)
+    return linked_door(definition) ? "the two doors do not describe the same plane" : "the two hatches are not paired";
+  return "the neighbour is not beside this room now";
 }
 static bool active_trigger(const uint8_t *ram,const SmWorldDoor *d,int x,int y) {
   unsigned w=word(ram+0x7a5),h=word(ram+0x7a7);
@@ -525,7 +614,10 @@ int SmRoomsGrappleBlock(uint8_t active[0x20000],SmGrappleResult *result) {
     result->a=result->x=0;result->flags=0x80;return 0;
   }
   if (!owner.runtime) return -1;
-  return SmRoomRuntimeGrappleBlock(owner.runtime,active,owner.x,owner.y,result) ? 0 : -2;
+  if (!SmRoomRuntimeGrappleBlock(owner.runtime,active,owner.x,owner.y,result)) {
+    result->a=result->x=16;result->flags=0x81; /* the neighbour failed: solid, and swept at the frame boundary */
+  }
+  return 0;
 }
 int SmRoomsShotBlock(uint8_t active[0x20000],bool horizontal,uint16_t *index) {
   int bx,by;
@@ -539,7 +631,10 @@ int SmRoomsShotBlock(uint8_t active[0x20000],bool horizontal,uint16_t *index) {
         (int16_t)word(active+0xafa)-owner.y,(unsigned)x,(unsigned)y)) return 1;
     if (!owner.runtime) { *index=(uint16_t)(2*(y*(int)word(active+0x7a5)+x));return -1; }
     ShotOrigin origin={owner.x,owner.y};
-    return SmRoomRuntimeShot(owner.runtime,active,owner.x,owner.y,x,y,horizontal,resident_shot_air,&origin);
+    int result=SmRoomRuntimeShot(owner.runtime,active,owner.x,owner.y,x,y,horizontal,resident_shot_air,&origin);
+    if (result>=0) return result;
+    /* The neighbour failed: solid, like the edge below, and swept at the
+     * frame boundary. */
   }
   /* A room allocation ends at real walls, except at a registered connection.
    * Do not let an unsigned row/column alias hit an unrelated native block. */
@@ -561,8 +656,11 @@ int SmRoomsEnemyBlock(uint8_t active[0x20000],uint8_t source[0x20000],int ox,int
   if (owner.ram==source) {
     *index=(uint16_t)(2*(y*word(source+0x7a5)+x));return -1;
   }
-  if (owner.runtime) return SmRoomRuntimeEnemyBlock(owner.runtime,source,ox-owner.x,oy-owner.y,x,y,horizontal);
-  return enemy_reaction ? enemy_reaction(source,ox,oy,x,y,horizontal) : -2;
+  /* A reaction that fails leaves its machine as it was: solid ground. A failed
+   * neighbour is swept at the frame boundary. */
+  int result=owner.runtime ? SmRoomRuntimeEnemyBlock(owner.runtime,source,ox-owner.x,oy-owner.y,x,y,horizontal) :
+      enemy_reaction ? enemy_reaction(source,ox,oy,x,y,horizontal) : -2;
+  return result>=0 ? result : 1;
 }
 bool SmRoomsEprojTile(const uint8_t active[0x20000],const uint8_t source[0x20000],
     int origin_x,int origin_y,int bx,int by,SmEprojTile *tile) {
@@ -676,7 +774,7 @@ bool SmRoomsGrapple(uint8_t active[0x20000],uint16_t *response,uint16_t *definit
     sync_entities(active,SmRoomRuntimeRam(r->runtime),p->x,p->y,&r->world,false);
     uint32_t a=interaction_mask(active,r,reachable,0,32),ep=interaction_mask(active,r,reachable,32,18);
     SmRoomRuntimeSetMasks(r->runtime,simulation_mask(r,0,32),simulation_mask(r,32,18),a,ep);
-    if (!SmRoomRuntimeGrapple(r->runtime,active,p->x,p->y,response,definition,flags)) return false;
+    if (!SmRoomRuntimeGrapple(r->runtime,active,p->x,p->y,response,definition,flags)) continue; /* swept at the frame boundary */
     if (*definition) break; /* native NoInteract is still the first target */
   }
   return true;
@@ -690,8 +788,9 @@ static unsigned world_shots(const uint8_t *active,unsigned target,const bool *re
   }
   return mask;
 }
-static int tile_collision(const uint8_t *ram,int x,int y) {
+static int tile_collision(const uint8_t *ram,int x,int y,SmRoomsSlope *slope) {
   if (instant_door_collision && SmDoorOpeningBodyClear(read_rom,NULL,ram,x,y)) return 0;
+  int column=x;
   int w=(int)word(ram+0x7a5),h=(int)word(ram+0x7a7);
   for (unsigned i=0; i<16; ++i) {
     if (x<0 || y<0 || x>=w || y>=h) return 16;
@@ -699,9 +798,51 @@ static int tile_collision(const uint8_t *ram,int x,int y) {
     int bts=(int8_t)ram[0x16402+block];
     if (type==5 && bts) { x+=bts; continue; }
     if (type==13 && bts) { y+=bts; continue; }
+    if (type==1) { slope->bts=ram[0x16402+block];slope->column+=x-column;return SM_COLLISION_SLOPE; }
     return type==0 || type==2 || type==3 || type==4 || type==6 || type==7 || type==9 ? 0 : 16;
   }
   return 16;
+}
+static int cell_at(int pixel) { return pixel<0 ? -((-pixel+15)/16) : pixel/16; }
+/* The original changes rooms as soon as the body touches the trigger, whatever
+ * stands beyond it: it lands the player further in. A continuous crossing has
+ * to pass those cells. When a block there (a breakable one, or a wall that only
+ * leaves part of the opening free) would stop this body, the door stays the
+ * cartridge's, so it never holds a player the original lets through. The
+ * neighbour's own hatch is not such a block: it opens with this side's. */
+static bool doorway_blocked(const uint8_t *active,const SmWorldDoor *d,const SmRoomPlacement *p) {
+  static const int dx[4]={1,-1,0,0},dy[4]={0,0,1,-1};
+  unsigned dir=d->direction&3;const uint8_t *ram=NULL;
+  for (unsigned i=0; i<count; ++i) if (residents[i].placement.room==p->room &&
+      residents[i].placement.x==p->x && residents[i].placement.y==p->y) ram=SmRoomRuntimeRam(residents[i].runtime);
+  if (!ram) return false;
+  int at=(int16_t)word(active+(dir<2 ? 0xafa : 0xaf6)),r=(int)word(active+(dir<2 ? 0xb00 : 0xafe));
+  int ahead=(int)word(active+(dir<2 ? 0xafe : 0xb00)),w=(int)word(ram+0x7a5),h=(int)word(ram+0x7a7);
+  unsigned phase=SmRoomsDoorPhase(d->definition);
+  for (int c=cell_at(at-r),last=cell_at(at+(r ? r-1 : 0)); c<=last; ++c) {
+    if (!(dir<2 ? active_trigger(active,d,d->block_x,c) : active_trigger(active,d,c,d->block_y))) continue;
+    for (int k=1; k==1 || k<=(ahead+15)/16; ++k) {
+      if (k>1 && (phase==SM_DOOR_OPENING || phase==SM_DOOR_CLOSING)) break;
+      int x=(dir<2 ? d->block_x : c)+k*dx[dir]-p->x/16,y=(dir<2 ? c : d->block_y)+k*dy[dir]-p->y/16;
+      SmRoomsSlope slope={0};
+      if (tile_collision(ram,x,y,&slope)!=16) continue;
+      for (unsigned i=0; i<16 && x>=0 && y>=0 && x<w && y<h; ++i) {
+        unsigned block=(unsigned)(y*w+x),type=word(ram+0x10002+2*block)>>12;int bts=(int8_t)ram[0x16402+block];
+        if (type==5 && bts) { x+=bts;continue; }
+        if (type==13 && bts) { y+=bts;continue; }
+        if (type==12 && bts>=0x40 && bts<=0x44) break;
+        return true;
+      }
+      if (x<0 || y<0 || x>=w || y>=h) return true;
+    }
+  }
+  return false;
+}
+bool SmRoomsDoorwayBlocked(const uint8_t active[0x20000],uint16_t definition) {
+  unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);SmRoomPlacement p;
+  for (unsigned i=0; i<n; ++i) if (doors[i].definition==definition && planar_portal(&doors[i],&p))
+    return doorway_blocked(active,&doors[i],&p);
+  return false;
 }
 bool SmRoomsEntryFrameAir(const uint8_t active[0x20000],unsigned slot) {
   if (!seamless || word(active+0x998)!=8 || word(active+0x79b)!=root ||
@@ -713,10 +854,10 @@ bool SmRoomsEntryFrameAir(const uint8_t active[0x20000],unsigned slot) {
   /* The first corridor's left door starts closed even though the shaft
    * already admitted this crossing. Let the opening animation finish
    * without pinning the incoming body against the second collision box. */
-  bool corridor=root==0xdf8d && word(active+0x78d)==0xab4c && word(e+60)==0;
+  bool corridor=SmRoomIs(root,SM_ROLE_CERES_CORRIDOR) && word(active+0x78d)==0xab4c && word(e+60)==0;
   /* The lab lock is a solid actor, not a cap PLM. On slow arrivals
    * its timer can expire before the player has passed the inner edge. */
-  bool lab=root==0xe0b5 && word(active+0x78d)==0xabac && word(e+60)==3 &&
+  bool lab=SmRoomIs(root,SM_ROLE_CERES_LAB) && word(active+0x78d)==0xabac && word(e+60)==3 &&
       word(active+0x93f)<2;
   if (!lab && !corridor && ((active[0x56]&7)!=7 || word(e+60)!=4)) return false;
   unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);
@@ -735,6 +876,11 @@ bool SmRoomsEntryFrameAir(const uint8_t active[0x20000],unsigned slot) {
   return false;
 }
 int SmRoomsCollisionBlock(const uint8_t active[0x20000],int bx,int by) {
+  SmRoomsSlope slope;int r=SmRoomsCollisionCell(active,bx,by,&slope);
+  return r==SM_COLLISION_SLOPE ? 16 : r;
+}
+int SmRoomsCollisionCell(const uint8_t active[0x20000],int bx,int by,SmRoomsSlope *slope) {
+  *slope=(SmRoomsSlope){.column=bx};
   if (!seamless || word(active+0x79b)!=root || word(active+0x998)!=8) return -1;
   int w=(int)word(active+0x7a5),h=(int)word(active+0x7a7);
   unsigned n=0; const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);
@@ -770,22 +916,31 @@ int SmRoomsCollisionBlock(const uint8_t active[0x20000],int bx,int by) {
      * plane sample the destination's real cap/wall cells, including when
      * authored room allocations overlap. */
     bool source=dir<2 ? bx==d->block_x : by==d->block_y;
-    if (source) return active_trigger(active,d,bx,by) ? 0 : -1;
+    if (source) return active_trigger(active,d,bx,by) && !doorway_blocked(active,d,&p) ? 0 : -1;
     for (unsigned j=0; j<count; ++j) if (residents[j].placement.room==p.room &&
         residents[j].placement.x==p.x && residents[j].placement.y==p.y)
-      return tile_collision(SmRoomRuntimeRam(residents[j].runtime),bx-p.x/16,by-p.y/16);
+      return tile_collision(SmRoomRuntimeRam(residents[j].runtime),bx-p.x/16,by-p.y/16,slope);
   }
   return bx<0 || by<0 || bx>=w || by>=h ? 16 : -1;
+}
+/* The cartridge's trigger answers to any part of the body. The center alone
+ * misses a one-block opening whose floor slopes: the rolling center is then
+ * in the row below the door's only cell. */
+static bool body_trigger(const uint8_t *active,const SmWorldDoor *d,bool sideways,int at,int radius) {
+  for (int c=cell_at(at-radius),last=cell_at(at+(radius ? radius-1 : 0)); c<=last; ++c)
+    if (sideways ? active_trigger(active,d,d->block_x,c) : active_trigger(active,d,c,d->block_y)) return true;
+  return false;
 }
 bool SmRoomsCrossing(const uint8_t active[0x20000],uint16_t *definition,SmRoomPlacement *destination) {
   if (!seamless || word(active+0x79b)!=root || word(active+0x998)!=8) return false;
   int x=(int16_t)word(active+0xaf6),y=(int16_t)word(active+0xafa);
+  int rx=(int)word(active+0xafe),ry=(int)word(active+0xb00);
   unsigned n=0; const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)root,&n);
   for (unsigned i=0; i<n; ++i) {
     const SmWorldDoor *d=&doors[i]; unsigned dir=d->direction&3; SmRoomPlacement p;
     int plane=dir<2 ? (d->block_x+(dir==0))*16 : (d->block_y+(dir==2))*16;
     bool span=dir<2 ? y>=d->block_y*16 && y<(d->block_y+4)*16 : x>=d->block_x*16 && x<(d->block_x+4)*16;
-    bool trigger=dir<2 ? active_trigger(active,d,d->block_x,y/16) : active_trigger(active,d,x/16,d->block_y);
+    bool trigger=dir<2 ? body_trigger(active,d,true,y,ry) : body_trigger(active,d,false,x,rx);
     bool crossed=dir==0 ? x>=plane : dir==1 ? x<plane : dir==2 ? y>=plane : y<plane;
     if (!span || !trigger || !crossed || !active_door(active,d) || !planar_portal(d,&p) || x-p.x<0 || x-p.x>=p.width || y-p.y<0 || y-p.y>=p.height) continue;
     *definition=d->definition; *destination=p; return true;
@@ -848,18 +1003,17 @@ bool SmRoomsUpwardDoorCarry(const uint8_t active[0x20000]) {
   transport_door=0;
   return false;
 }
-static bool finish_door_arrival(uint8_t active[0x20000]) {
+static void finish_door_arrival(uint8_t active[0x20000]) {
   if (!transport_door || (read_rom(NULL,0x830000u+transport_door) |
-      read_rom(NULL,0x830001u+transport_door)<<8)!=root) return true;
+      read_rom(NULL,0x830001u+transport_door)<<8)!=root) return;
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
   unsigned cx=read_rom(NULL,0x830004u+transport_door),cy=read_rom(NULL,0x830005u+transport_door);
-  if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return true;
+  if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return;
   if (SmDoorHasArrivalCap(direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};
-    if (!door_change(&c,cx,cy,(direction&3)^1,true)) return false;
+    if (!door_change(&c,cx,cy,(direction&3)^1,true)) say_once(root,2,"the hatch behind the player did not close");
   }
   transport_door=0;
-  return true;
 }
 static void follow_doorway(const uint8_t *active,unsigned extra) {
   if (!seamless) return;
@@ -877,7 +1031,7 @@ static void follow_doorway(const uint8_t *active,unsigned extra) {
     /* The opening shaft hands off from affine scenery to a tiled hall.
      * Start following the approach before the player vanishes behind
      * the frame, instead of doing the entire pan after the handoff. */
-    if (root==0xdf45 && d->definition==0xab4c && !word(active+0x93f) && extra) {
+    if (SmRoomIs(root,SM_ROLE_CERES_SHAFT) && d->definition==0xab4c && !word(active+0x93f) && extra) {
       camera_dx=px>184 ? px-184 : 0;
       return;
     }
@@ -887,27 +1041,29 @@ static void follow_doorway(const uint8_t *active,unsigned extra) {
     return;
   }
 }
+static const char *handoff_problem="";
+const char *SmRoomsHandoffProblem(void) { return handoff_problem; }
 bool SmRoomsHandoff(const uint8_t previous[0x20000],const uint16_t previous_vram[0x8000],
     uint8_t active[0x20000],uint16_t vram[0x8000],const SmRoomPlacement *p,unsigned direction,bool defer_closure,bool *redraw) {
   if (redraw) *redraw=false;
   unsigned old_room=word(previous+0x79b),old_state=word(previous+0x7bb);
   const SmWorldRoom *room=SmRoomPreviewRoom((uint16_t)old_room);
-  if (!room || !p || word(active+0x79b)!=p->room) return false;
+  if (!room || !p || word(active+0x79b)!=p->room) { handoff_problem="the game loaded another room"; return false; }
   if (count==SM_ROOM_RESIDENTS) {
     bool arriving=false;
     for (unsigned i=0; i<count; ++i) if (residents[i].placement.room==p->room) arriving=true;
-    if (!arriving) return false; /* never evict a live resource pool to hand off */
+    if (!arriving) { handoff_problem="too many rooms are shown"; return false; } /* never evict a live resource pool to hand off */
   }
   sync_entities(previous,previous,0,0,&active_world,true);
   WorldEntities departing_world=active_world,arriving_world={.loaded=1};
   SmRoomRuntime *departing=SmRoomRuntimeCreateConfigured(read_rom,NULL,room,(uint16_t)old_state,0,previous,false);
   if (!departing || !SmRoomRuntimeCaptureActive(departing,previous,previous_vram)) {
-    SmRoomRuntimeDestroy(departing); return false;
+    handoff_problem="the room left behind could not be kept"; SmRoomRuntimeDestroy(departing); return false;
   }
   for (unsigned i=0; i<count;) {
     if (residents[i].placement.room==p->room) {
       if (residents[i].placement.state==word(active+0x7bb)) {
-        if (!SmRoomRuntimePromoteDoors(residents[i].runtime,active,redraw)) { SmRoomRuntimeDestroy(departing); return false; }
+        if (!SmRoomRuntimePromoteDoors(residents[i].runtime,active,redraw)) { handoff_problem=SmRoomRuntimePromoteProblem(); SmRoomRuntimeDestroy(departing); return false; }
         SmRoomRuntimePromote(residents[i].runtime,active,vram);
         if (SmRoomRuntimeActors(residents[i].runtime) && !SmRoomRuntimeEntryOnly(residents[i].runtime,active))
           arriving_world=residents[i].world;
@@ -960,9 +1116,11 @@ static void update_connections(const uint8_t *active) {
     }
   }
 }
-static bool publish(void) {
+/* Without memory for a new scene none is shown this frame. */
+static void publish(void) {
   size_t bytes=SmRoomSceneBytes(count);
-  SmRoomScene *next=calloc(1,bytes); if (!next) return false;
+  SmRoomScene *next=calloc(1,bytes);
+  if (!next) { free(publication);publication=NULL;return; }
   const SmWorldRoom *room=SmRoomPreviewRoom((uint16_t)root);
   *next=(SmRoomScene){.version=4,.count=count,.logic=logic,.seamless=seamless,.root=root,
       .camera_dx=camera_dx,.camera_dy=camera_dy,.ownership=room!=NULL,.open_rooms=active_world.open_rooms,
@@ -980,15 +1138,15 @@ static bool publish(void) {
       if (logic || e->room==root || (e->flags&WORLD_ENVIRONMENT)) out->object_rooms[j]=e->room;
     }
   }
-  free(publication); publication=next; return true;
+  free(publication); publication=next;
 }
-bool SmRoomsNativeFrame(const uint8_t active[0x20000],const uint16_t vram[0x8000],bool enabled) {
+void SmRoomsNativeFrame(const uint8_t active[0x20000],const uint16_t vram[0x8000],bool enabled) {
   unsigned state=word(active+0x998);
-  if (!enabled || state<9 || state>11) { free(native_root);native_root=NULL;return true; }
-  if (native_root || word(active+0x79b)!=root) return true;
+  if (!enabled || state<9 || state>11) { free(native_root);native_root=NULL;return; }
+  if (native_root || word(active+0x79b)!=root) return;
   SmRoomPlacement destination;
-  if (!SmRoomsDoor((uint16_t)word(active+0x78d),&destination)) return true;
-  native_root=calloc(1,sizeof(*native_root));if (!native_root) return false;
+  if (!SmRoomsDoor((uint16_t)word(active+0x78d),&destination)) return;
+  native_root=calloc(1,sizeof(*native_root));if (!native_root) return;
   native_root->placement=(SmRoomPlacement){.room=(uint16_t)root,.state=(uint16_t)word(active+0x7bb),
       .width=(int)word(active+0x7a5)*16,.height=(int)word(active+0x7a7)*16,
       .left=-65536,.top=-65536,.right=65536,.bottom=65536};
@@ -996,11 +1154,11 @@ bool SmRoomsNativeFrame(const uint8_t active[0x20000],const uint16_t vram[0x8000
   for (unsigned i=0;i<0x8000;++i) { native_root->vram[2*i]=(uint8_t)vram[i];native_root->vram[2*i+1]=(uint8_t)(vram[i]>>8); }
   native_root->open_rooms=active_world.open_rooms;
   for (unsigned i=0;i<50;++i) native_root->object_rooms[i]=active_world.slots[i].room;
-  return true;
 }
-bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
+static void rooms_frame(uint8_t active[0x20000], bool enabled, unsigned extra,
                     bool requested_logic, bool requested_seamless) {
-  if (!enabled || !rom || rom_bytes!=0x300000) { SmRoomsReset(); return true; }
+  if (!enabled || !rom || rom_bytes!=SmWorldProfileNow()->image_size) { SmRoomsReset(); return; }
+  sweep_failed();
   unsigned game_state=word(active+0x998);
   /* Pausing begins at state 12. It retains this room, its resident actors
    * and the connected camera; treating that fade as a door load discards
@@ -1012,21 +1170,21 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
    * actors while the game is still loading. */
   bool fading_in=game_state==7 && word(active+0x79b) && word(active+0x7bb) &&
       word(active+0x7a5) && word(active+0x7a7);
-  if (game_state!=8 && !fading_in) return native_root ? publish() : true;
+  if (game_state!=8 && !fading_in) { if (native_root) publish();return; }
   unsigned current=word(active+0x79b);
   bool continuous_context=current==root || rebased;
   if ((current!=root || pending_entry) && !rebased) {
     transport_door=0;
     camera_dx=camera_dy=0;memset(&active_world,0,sizeof(active_world));
   }
-  if (current!=root || pending_entry) { root=current;logic=requested_logic;seamless=requested_seamless; }
+  if (current!=root || pending_entry) { root=current;left_out_count=0;logic=requested_logic;seamless=requested_seamless; }
   pending_entry=false;active_world.loaded=1;
   sync_entities(active,active,0,0,&active_world,true);
   if (!fading_in && word(active+0xa78)) {
     /* A native time freeze suspends actor motion while door PLMs continue.
      * An active blast still uses the same spatial interaction gate. */
-    if (current!=root) return true;
-    if (!mirror_doors(active)) return false;
+    if (current!=root) return;
+    mirror_doors(active);sweep_failed();
     bool reachable[SM_ROOM_RESIDENTS+1];interaction_rooms(active,reachable);
     for (unsigned i=0; i<count; ++i) {
       Resident *r=&residents[i];const SmRoomPlacement *p=&r->placement;
@@ -1040,11 +1198,12 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
       SmRoomRuntimeSetPlayer(r->runtime,active,p->x,p->y,resident_player_eligible);
       bool ok=SmRoomRuntimePowerBomb(r->runtime,active,p->x,p->y);
       SmRoomRuntimeSetWorld(r->runtime,NULL,NULL);
-      if (!ok || !SmRoomRuntimeStepDoors(r->runtime)) return false;
+      /* A failed room is swept below, after the pool has been walked. */
+      if (!ok || !SmRoomRuntimeStepDoors(r->runtime)) continue;
       sync_entities(active,SmRoomRuntimeRam(r->runtime),p->x,p->y,&r->world,false);
       SmRoomRuntimeDoorBits(r->runtime,active);
     }
-    update_connections(active);return publish();
+    sweep_failed();update_connections(active);publish();return;
   }
   if (!seamless) camera_dx=camera_dy=0;
   if (!rebased) {
@@ -1071,9 +1230,8 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
   for (unsigned i=0; i<old_count; ++i) if (required[i]) {
     residents[count++]=old[i];old[i].runtime=NULL;
   }
-  bool ok=true;
   for (unsigned i=0; i<SmRoomPreviewCount(); ++i) {
-    SmRoomPlacement p; if (!SmRoomPreviewPlacement(i,&p)) continue;
+    SmRoomPlacement p; if (!SmRoomPreviewPlacement(i,&p) || is_left_out(p.room,p.state)) continue;
     bool retained=false;
     for (unsigned j=0; j<count; ++j) if (residents[j].placement.room==p.room) {
       /* Preserve an occupied native pool until its normal entry/state change;
@@ -1093,17 +1251,17 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
       runtime=SmRoomRuntimeCreateConfigured(read_rom,NULL,room,p.state,p.incoming,active,logic);
       SmRoomRuntimeBackground(runtime,SmRoomPreviewVram(i));
     }
-    if (runtime && logic && !SmRoomRuntimeEnableActors(runtime)) ok=false;
+    if (runtime && logic) (void)SmRoomRuntimeEnableActors(runtime);   /* a failure is in the error text */
     if (!runtime || *SmRoomRuntimeError(runtime)) {
-      fprintf(stderr,"[sm-rooms] root=%04X resident=%04X state=%04X: %s\n",root,p.room,p.state,SmRoomRuntimeError(runtime));
-      SmRoomRuntimeDestroy(runtime); ok=false; break;
+      leave_out(p.room,p.state,SmRoomRuntimeError(runtime));
+      SmRoomRuntimeDestroy(runtime);continue;
     }
     world.loaded=SmRoomRuntimeActors(runtime);
     residents[count++]=(Resident){p,runtime,world};
   }
   for (unsigned i=0; i<old_count; ++i) SmRoomRuntimeDestroy(old[i].runtime);
-  if (fading_in) return ok && publish();
-  if (!ok || !mirror_doors(active)) return false;
+  if (fading_in) { publish();return; }
+  mirror_doors(active);sweep_failed();
   bool reachable[SM_ROOM_RESIDENTS+1];interaction_rooms(active,reachable);
   for (unsigned i=0; i<count; ++i) {
     Resident *resident=&residents[i];const SmRoomPlacement *p=&resident->placement;SmRoomRuntime *runtime=resident->runtime;
@@ -1128,13 +1286,18 @@ bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
     if (!failed) failed=!SmRoomRuntimeProjectiles(runtime,active,p->x,p->y,shots,ep!=0) ||
         !SmRoomRuntimePowerBomb(runtime,active,p->x,p->y);
     SmRoomRuntimeSetWorld(runtime,NULL,NULL);
-    if (failed) {
-      fprintf(stderr,"[sm-rooms] root=%04X resident=%04X: %s\n",root,p->room,SmRoomRuntimeError(runtime)); return false;
-    }
+    if (failed) continue;   /* swept below, after the pool has been walked */
     SmRoomRuntimeDoorBits(runtime,active);
   }
-  if (!finish_door_arrival(active)) return false;
-  update_connections(active);return ok && publish();
+  sweep_failed();
+  finish_door_arrival(active);
+  update_connections(active);publish();
+}
+bool SmRoomsFrame(uint8_t active[0x20000], bool enabled, unsigned extra,
+                    bool requested_logic, bool requested_seamless) {
+  unsigned before=problems;
+  rooms_frame(active,enabled,extra,requested_logic,requested_seamless);
+  return problems==before;
 }
 
 typedef struct RoomsState {
@@ -1143,14 +1306,17 @@ typedef struct RoomsState {
   uint32_t links,transport_door;
 } RoomsState;
 size_t SmRoomsStateBound(void) {
-  return sizeof(RoomsState)+SM_ROOM_RESIDENTS*(sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities))+sizeof(links)+sizeof(WorldEntities)+sizeof(SmRoomImage);
+  return sizeof(RoomsState)+SM_ROOM_RESIDENTS*(sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities))+sizeof(links)+sizeof(WorldEntities)+sizeof(SmRoomImage)+sizeof(eproj_loan)+sizeof(left_out);
 }
 size_t SmRoomsSave(void *out, size_t capacity) {
+  sweep_failed();   /* a machine that failed in this frame has no state to save */
   size_t unit=sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities);
-  size_t bytes=sizeof(RoomsState)+count*unit+link_count*sizeof(DoorLink)+sizeof(WorldEntities)+(native_root ? sizeof(SmRoomImage) : 0);
+  size_t bytes=sizeof(RoomsState)+count*unit+link_count*sizeof(DoorLink)+sizeof(WorldEntities)+(native_root ? sizeof(SmRoomImage) : 0)+
+      (eproj_loan.active ? sizeof(eproj_loan) : 0)+left_out_count*sizeof(RoomKey);
   if (!out || capacity<bytes) return 0;
-  /* pending_entry bit1 owns the optional immutable native-transition root. */
-  RoomsState h={0x534d5257,8,count,root,logic,seamless,(uint32_t)unit,(pending_entry ? 1u : 0u)|(native_root ? 2u : 0u),camera_dx,camera_dy,link_count,transport_door};
+  /* pending_entry bit1 owns the optional immutable native-transition root;
+   * bit2 a terrain loan; bits 8 and up count the rooms left out, listed last. */
+  RoomsState h={0x534d5257,8,count,root,logic,seamless,(uint32_t)unit,(pending_entry ? 1u : 0u)|(native_root ? 2u : 0u)|(eproj_loan.active ? 4u : 0u)|left_out_count<<8,camera_dx,camera_dy,link_count,transport_door};
   memcpy(out,&h,sizeof(h)); uint8_t *p=(uint8_t *)out+sizeof(h);
   for (unsigned i=0; i<count; ++i,p+=unit) {
     memcpy(p,&residents[i].placement,sizeof(SmRoomPlacement));
@@ -1160,6 +1326,9 @@ size_t SmRoomsSave(void *out, size_t capacity) {
   memcpy(p,links,link_count*sizeof(DoorLink));
   memcpy(p+link_count*sizeof(DoorLink),&active_world,sizeof(active_world));
   if (native_root) memcpy(p+link_count*sizeof(DoorLink)+sizeof(active_world),native_root,sizeof(*native_root));
+  p=(uint8_t *)out+bytes-left_out_count*sizeof(RoomKey);
+  memcpy(p,left_out,left_out_count*sizeof(RoomKey));
+  if (eproj_loan.active) memcpy(p-sizeof(eproj_loan),&eproj_loan,sizeof(eproj_loan));
   return bytes;
 }
 static bool valid_entities(const WorldEntities *world,bool weapons,uint32_t room_mask) {
@@ -1169,7 +1338,7 @@ static bool valid_entities(const WorldEntities *world,bool weapons,uint32_t room
     if (e->flags&~WORLD_ENVIRONMENT) return false;
     if (!e->definition) { if (e->room || e->pending || e->flags || e->x || e->y) return false; }
     else if ((!weapons && i>=WORLD_ENEMIES+WORLD_EPROJS) || e->room<0x8000 ||
-        (e->pending && (e->pending<0x88fc || e->pending>=0xacf0))) return false;
+        (e->pending && !SmWorldDoorHeader(e->pending))) return false;
   }
   return true;
 }
@@ -1179,10 +1348,19 @@ bool SmRoomsValidate(const void *in, size_t size) {
   memcpy(&h,in,sizeof(h));
   if (h.magic!=0x534d5257 || h.version!=8 || h.count>SM_ROOM_RESIDENTS || h.root>65535 || h.links>MAX_LINKS ||
       h.camera_dx < -4096 || h.camera_dx>4096 || h.camera_dy < -4096 || h.camera_dy>4096 ||
-      h.logic>1 || h.seamless>1 || h.pending_entry>3 || h.unit!=sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities) ||
-      size!=sizeof(h)+(size_t)h.count*h.unit+h.links*sizeof(DoorLink)+sizeof(WorldEntities)+((h.pending_entry&2) ? sizeof(SmRoomImage) : 0)) return false;
+      h.logic>1 || h.seamless>1 || (h.pending_entry&0xff)>7 || h.pending_entry>>8>MAX_LEFT_OUT || h.unit!=sizeof(SmRoomPlacement)+SmRoomRuntimeStateSize()+sizeof(WorldEntities) ||
+      size!=sizeof(h)+(size_t)h.count*h.unit+h.links*sizeof(DoorLink)+sizeof(WorldEntities)+((h.pending_entry&2) ? sizeof(SmRoomImage) : 0)+
+          ((h.pending_entry&4) ? sizeof(SmEprojLoan) : 0)+(h.pending_entry>>8)*sizeof(RoomKey)) return false;
+  for (unsigned i=0; i<h.pending_entry>>8; ++i) {
+    RoomKey key;memcpy(&key,(const uint8_t *)in+size-(i+1)*sizeof(key),sizeof(key));
+    if (key.room<0x8000 || key.state<0x8000) return false;
+  }
+  if (h.pending_entry&4) {
+    SmEprojLoan loan;memcpy(&loan,(const uint8_t *)in+size-(h.pending_entry>>8)*sizeof(RoomKey)-sizeof(loan),sizeof(loan));
+    if (!loan.active || loan.slot>=36 || (loan.slot&1)) return false;
+  }
   if (h.transport_door) {
-    if (h.transport_door<0x88fc || h.transport_door>=0xacf0 || !h.seamless ||
+    if (!SmWorldDoorHeader(h.transport_door) || !h.seamless ||
         ((read_rom(NULL,0x830003u+h.transport_door)&3)!=3 &&
          !SmDoorHasArrivalCap(read_rom(NULL,0x830003u+h.transport_door)))) return false;
     bool belongs=(read_rom(NULL,0x830000u+h.transport_door) |
@@ -1203,7 +1381,7 @@ bool SmRoomsValidate(const void *in, size_t size) {
   }
   for (unsigned i=0; i<h.links; ++i) {
     DoorLink link; memcpy(&link,p+i*sizeof(link),sizeof(link));
-    if (link.a<0x88fc || link.b>=0xacf0 || link.a>=link.b || link.state_a<0x8000 || link.state_b<0x8000 ||
+    if (!SmWorldDoorHeader(link.a) || !SmWorldDoorHeader(link.b) || link.a>=link.b || link.state_a<0x8000 || link.state_b<0x8000 ||
         link.phase_a>SM_DOOR_CLOSING || link.phase_b>SM_DOOR_CLOSING || link.reserved[0] || link.reserved[1]) return false;
     for (unsigned j=0; j<i; ++j) {
       DoorLink other; memcpy(&other,p+j*sizeof(other),sizeof(other));
@@ -1250,5 +1428,9 @@ bool SmRoomsLoad(const void *in, size_t size) {
   camera_dx=h.camera_dx; camera_dy=h.camera_dy;
   link_count=h.links; memcpy(links,p,link_count*sizeof(DoorLink));
   memcpy(&active_world,p+link_count*sizeof(DoorLink),sizeof(active_world));
-  return publish();
+  left_out_count=h.pending_entry>>8;eproj_loan=(SmEprojLoan){0};
+  if (h.pending_entry&4)
+    memcpy(&eproj_loan,(const uint8_t *)in+size-left_out_count*sizeof(RoomKey)-sizeof(eproj_loan),sizeof(eproj_loan));
+  memcpy(left_out,(const uint8_t *)in+size-left_out_count*sizeof(RoomKey),left_out_count*sizeof(RoomKey));
+  publish();return true;
 }

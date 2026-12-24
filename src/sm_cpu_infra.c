@@ -12,22 +12,39 @@
 #include "mods/sm_mod_overlay.h"
 #include "sm_direct_missile.h"
 #include "mods/sm_global_controls_plugin.h"
+#include "sm_host_units.h"
+
+static void FollowSettings(void) {
+  SmRoomCollisionSuspend();
+  SmHostUnitsSync();
+  SmHostUnitsLeaveOff();
+  SmRoomCollisionResume();
+}
 
 static bool SmFrameBegin(uint32_t *inputs) {
   if (!SmActivityFrameBegin()) return false;
+  /* Host feature units follow the live settings (sm_host_units.h). Image
+   * edits are re-decided by the engine before guest code resumes. */
+  FollowSettings();
   if (!SnesReplaySessionBegin(inputs)) return false;
+  /* Playback has just set the recorded view: its units run from this very
+   * frame, as they did while recording. */
+  if (SnesReplaySessionPlaying()) FollowSettings();
   SmDirectMissileFrame(inputs);
   SmGlobalControlsApply(g_ram);
-  if (!SmRoomCollisionFrameBegin()) return false;
-  bool rooms=SmConnectedRoomsEnabled();
-  if (rooms && g_sm_video.seamless && !SmSeamlessDoor(inputs)) return false;
+  SmRoomCollisionSuspend();
+  bool rooms=SmConnectedRoomsEnabled(),seamless=SmSeamlessEnabled();
+  if (seamless) SmSeamlessDoor(inputs);
   SmDisplay_SyncCaptureGeneration();
-  if (!SmRoomsNativeFrame(g_ram,g_ppu->vram,rooms)) return false;
-  if (!SmRoomsFrame(g_ram,rooms,SmActivityExtra(),g_sm_video.neighboring_logic,g_sm_video.seamless) ||
-      !SmRendererLatchRooms(SmRoomsScene())) return false;
+  /* A problem with a neighbouring room never holds up the game: the room is
+   * left out, and without a scene the renderer shows none. */
+  SmRoomsNativeFrame(g_ram,g_ppu->vram,rooms);
+  (void)SmRoomsFrame(g_ram,rooms,SmActivityExtra(),g_sm_video.neighboring_logic,seamless);
+  if (!SmRendererLatchRooms(SmRoomsScene())) (void)SmRendererLatchRooms(NULL);
+  SmRoomCollisionResume();
   /* Playback may restore a checkpoint and change presentation at this exact
    * boundary, so latch objects after those changes. */
-  if (g_sm_video.enhanced || g_sm_video.fps_enabled || rooms || SmActivityNetworkWide() || SmModOverlayActive())
+  if (SmHostUnitLive(SM_HOST_RENDERER) || rooms || SmModOverlayActive())
     SmRendererLatchObjectState(g_ram);
   return true;
 }

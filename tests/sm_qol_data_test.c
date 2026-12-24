@@ -12,11 +12,12 @@ uint32 SmShakeProjectileOffsets(CpuState *, uint32);
 uint32 SmModAmmoStationMessage(CpuState *, uint32);
 uint32 SmCreditsSkipHook(CpuState *, uint32);
 
-static SNESModActivationCallback shake_activate;
+static SNESModActivationCallback shake_activate, credits_activate;
 static const char *level = "half";
 static unsigned threshold_sets;
 int snes_mod_register_activation_plugin(const char *id, SNESModActivationCallback fn) {
   if (!strcmp(id, "super-metroid.pacing.screen-shake")) shake_activate = fn;
+  if (!strcmp(id, "super-metroid.pacing.credits-skip")) credits_activate = fn;
   return 1;
 }
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) { (void)fn; return 1; }
@@ -26,13 +27,26 @@ const char *SmModOption(SmModValue *out, const char *pkg, const char *feature,
   snprintf(out->text, sizeof(out->text), "%s", level);
   return out->text;
 }
-size_t SmModArmHooks(const char *name, const uint32_t *pcs, size_t count) {
-  (void)name; (void)pcs; return count;
+/* Screen shake requests its hooks and (Off/Quarter) the jitter threshold as
+ * one feature unit (sm_mod_support.h). */
+int SmModArmUnit(const SmModUnit *unit) {
+  if (!strcmp(unit->name, "screen-shake")) {
+    assert(unit->hooks && unit->hook_count == 2);
+    if (unit->operand_count) {
+      assert(unit->operand_count == 1 && unit->operands[0] == 0xA08705 && unit->values[0] == 0x7FFF);
+      threshold_sets++;
+    }
+  }
+  if (unit->live) *unit->live = true;
+  if (unit->on_change) unit->on_change(true, "");
+  return 0;
 }
-bool snes_mod_hook_arm(uint32 pc, bool arm) { (void)pc; (void)arm; return true; }
-bool snes_mod_operand_set(uint32 pc, uint16 value) {
-  assert(pc == 0xA08705 && value == 0x7FFF); threshold_sets++; return true;
+int SmModArmHooksLive(const char *name, const uint32_t *pcs, size_t count, bool *live) {
+  SmModUnit unit = {.name = name, .hooks = pcs, .hook_count = count, .live = live};
+  return SmModArmUnit(&unit);
 }
+void SmModWithdrawUnit(const char *name) { (void)name; }
+void SmModSummary(const char *name, const char *fmt, ...) { (void)name; (void)fmt; }
 
 static uint8_t ram[0x20000];
 static void Put(unsigned addr, uint16_t value) {
@@ -77,6 +91,8 @@ int main(void) {
   SmModAmmoStationMessage(&cpu, 0x858311); assert(cpu.A == 0x3CE3);
   /* A shortened roll must not leave the staff row under the final screen.
    * Outside the actual skip gesture, neither the map nor its guards change. */
+  assert(credits_activate);
+  credits_activate();   /* the skip acts only while its unit is live */
   memset(ram + 0x3000, 0x42, 0x800);
   Put(0x998, 0x27); Put(0x19ff, 0x8000); Put(0x19f7, 0xd91b);
   Put(0x8f, 0); SmCreditsSkipHook(&cpu, 0x8bd443);

@@ -10,6 +10,9 @@
 #define PACKAGE "super-metroid.combat"
 enum { kFactorOne=16 };
 static unsigned incoming=16,outgoing=16,enemy_health=16,boss_health=16,beam_speed=16,missile_speed=16;
+/* Each unit's live state (sm_mod_support.h). The resident machine calls the
+ * hooks directly, so every hook checks its own unit. */
+static bool damage_live,health_live,speed_live;
 static unsigned W(const CpuState *cpu,unsigned a) { return cpu->ram[a]|cpu->ram[a+1]<<8; }
 static void SetW(CpuState *cpu,unsigned a,unsigned v) { cpu->ram[a]=(uint8_t)v;cpu->ram[a+1]=(uint8_t)(v>>8); }
 static unsigned Scale(unsigned value,unsigned factor,unsigned limit) {
@@ -29,7 +32,7 @@ static unsigned Factor(const char *feature,const char *option,unsigned fallback)
   return fallback;
 }
 uint32 SmIncomingDamageHook(CpuState *cpu,uint32 pc) {
-  if (cpu->m_flag) return 0;
+  if (!damage_live || cpu->m_flag) return 0;
   if ((pc&65535)==0xdf6b) {
     /* Negative/300 sentinels and frozen time were already checked natively. */
     unsigned a=(uint16_t)(cpu->D+0x12);
@@ -45,12 +48,12 @@ uint32 SmIncomingDamageHook(CpuState *cpu,uint32 pc) {
 }
 uint32 SmOutgoingDamageHook(CpuState *cpu,uint32 pc) {
   (void)pc;
-  if (!cpu->m_flag && !(cpu->A&0x8000)) SetA(cpu,Scale(cpu->A,outgoing,0x7fff));
+  if (damage_live && !cpu->m_flag && !(cpu->A&0x8000)) SetA(cpu,Scale(cpu->A,outgoing,0x7fff));
   return 0;
 }
 uint32 SmContactDamageHook(CpuState *cpu,uint32 pc) {
   (void)pc;
-  if (!cpu->m_flag) {
+  if (damage_live && !cpu->m_flag) {
     unsigned a=(uint16_t)(cpu->D+0x12);
     SetW(cpu,a,Scale(W(cpu,a),outgoing,0x7fff));
   }
@@ -58,7 +61,7 @@ uint32 SmContactDamageHook(CpuState *cpu,uint32 pc) {
 }
 uint32 SmPowerBombDamageHook(CpuState *cpu,uint32 pc) {
   (void)pc;
-  if (!cpu->m_flag) SetW(cpu,0x187a,Scale(W(cpu,0x187a),outgoing,0x7fff));
+  if (damage_live && !cpu->m_flag) SetW(cpu,0x187a,Scale(W(cpu,0x187a),outgoing,0x7fff));
   return 0;
 }
 static void ScaleHealth(CpuState *cpu,unsigned index) {
@@ -72,11 +75,11 @@ static void ScaleHealth(CpuState *cpu,unsigned index) {
   SetW(cpu,0xf8c+index,Scale(health,factor,health<0x7fff ? 0x7ffe : 0xfffe));
 }
 uint32 SmEnemyHealthHook(CpuState *cpu,uint32 pc) {
-  if (!cpu->m_flag) ScaleHealth(cpu,((pc&0x7fffff)==0x298d6d || (pc&0x7fffff)==0x29bfb6) ? 0x40 : cpu->Y);
+  if (health_live && !cpu->m_flag) ScaleHealth(cpu,((pc&0x7fffff)==0x298d6d || (pc&0x7fffff)==0x29bfb6) ? 0x40 : cpu->Y);
   return 0;
 }
 uint32 SmProjectileSpeedHook(CpuState *cpu,uint32 pc) {
-  if (cpu->m_flag || cpu->X>=20 || (cpu->X&1)) return 0;
+  if (!speed_live || cpu->m_flag || cpu->X>=20 || (cpu->X&1)) return 0;
   unsigned type=W(cpu,0xc18+cpu->X),kind=type&0xf00,factor=kFactorOne;
   if (!kind && (type&255)<0x20) factor=beam_speed;
   else if (kind==0x100 || kind==0x200) factor=missile_speed;
@@ -153,20 +156,21 @@ void SmDifficultyResidentInstruction(Interp816 *c,uint8_t ram[0x20000]) {
 static void DamageActivate(void) {
   incoming=Factor("damage-multipliers","incoming",kFactorOne);outgoing=Factor("damage-multipliers","outgoing",kFactorOne);
   static const uint32_t pcs[]={0x91df6b,0x90ea1a,0x93803f,0x938086,0x9380b5,0x938148,0x938185,0x9381b9,0xa0a54c,0xa0a62b};
-  SmModArmHooks("damage-multipliers",pcs,sizeof(pcs)/sizeof(*pcs));
+  SmModArmHooksLive("damage-multipliers",pcs,sizeof(pcs)/sizeof(*pcs),&damage_live);
 }
 static void HealthActivate(void) {
   enemy_health=Factor("health-multipliers","enemies",kFactorOne);boss_health=Factor("health-multipliers","bosses",kFactorOne);
   static const uint32_t pcs[]={0xa08b93,0xa093d1,0xa98d6d,0xa9bfb6};
-  SmModArmHooks("health-multipliers",pcs,sizeof(pcs)/sizeof(*pcs));
+  SmModArmHooksLive("health-multipliers",pcs,sizeof(pcs)/sizeof(*pcs),&health_live);
 }
 static void SpeedActivate(void) {
   beam_speed=Factor("projectile-speed","beams",kFactorOne);missile_speed=Factor("projectile-speed","missiles",kFactorOne);
   static const uint32_t pcs[]={0x94a248,0x94a2d7,0x94a35f,0x94a3f1,0x94a483,0x94a4ed};
-  SmModArmHooks("projectile-speed",pcs,sizeof(pcs)/sizeof(*pcs));
+  SmModArmHooksLive("projectile-speed",pcs,sizeof(pcs)/sizeof(*pcs),&speed_live);
 }
 static void Reset(void) {
   incoming=outgoing=enemy_health=boss_health=beam_speed=missile_speed=kFactorOne;
+  damage_live=health_live=speed_live=false;
 }
 SNES_MOD_CONSTRUCTOR(sm_register_difficulty) {
   snes_mod_register_reset_callback(Reset);

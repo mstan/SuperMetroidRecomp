@@ -36,24 +36,19 @@ uint32 SmModShinesparkHalfDrain(CpuState *cpu, uint32 pc24) {
 static void SmShinesparkDrainActivate(void) {
   SmModValue drain_value;
   const char *drain = SmModOption(&drain_value, PACKAGE, FEATURE, "drain", "off");
-  size_t applied = 0;
   if (!strcmp(drain, "half")) {
-    for (size_t i = 0; i < kSites; ++i)
-      applied += snes_mod_hook_arm(kDecrementSites[i], true);
+    SmModArmHooksLive("shinespark-drain", kDecrementSites, kSites, NULL);
   } else {
-    for (size_t i = 0; i < kSites; ++i)
-      applied += snes_mod_operand_set(kCompareSites[i], 0x7FFF);
+    uint16_t values[kSites];
+    for (size_t i = 0; i < kSites; ++i) values[i] = 0x7FFF;
+    SmModUnit unit = {.name = "shinespark-drain", .operands = kCompareSites,
+                      .values = values, .operand_count = kSites};
+    SmModArmUnit(&unit);
   }
-  fprintf(stderr, "[mods] shinespark drain %s: %zu/%d sites\n", drain, applied, kSites);
-}
-
-static void SmShinesparkDrainReset(void) {
-  for (size_t i = 0; i < kSites; ++i)
-    snes_mod_hook_arm(kDecrementSites[i], false);
+  SmModSummary("shinespark-drain", "%s", drain);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_shinespark_drain_plugin) {
-  snes_mod_register_reset_callback(SmShinesparkDrainReset);
   snes_mod_register_activation_plugin("super-metroid.combat.shinespark-drain",
                                       SmShinesparkDrainActivate);
 }

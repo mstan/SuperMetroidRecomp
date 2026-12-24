@@ -1,17 +1,14 @@
-/* Super Metroid presentation recipes. Coordinates name 16-pixel blocks in
- * the original room; all artwork comes from the currently loaded cartridge.
- * These recipes never alter the level, collision, scroll cells or PLMs. */
-/* Vertical loading can leave a cap in the streamed tilemap after its
- * scroll origin changes. Read the live four-block span on both sides
- * of each hatch, including the native PLM's opening/closing tiles. */
+/* Presentation recipes at work (the tables: sm_room_art.h). All artwork comes
+ * from the currently loaded cartridge. */
 static int scenery_hatch_left(const uint8_t *ram,int y) {
-  switch (read16(ram,0x79b)) {
-    case 0x96ba: return y>=0 && y<6*16 ? 22*16 : -1;   /* Climb */
-    case 0x92fd: return y>=76*16 && y<80*16 ? 22*16 : -1; /* Parlor */
-    case 0x962a: return y>=0 && y<6*16 ? 6*16 : -1;    /* Red Brinstar elevator */
-    case 0x948c: return y>=44*16 && y<48*16 ? 22*16 : -1; /* Crateria Kihunter */
-    default: return -1;
+  const SmRoomArt *art=g_sm_room_art;
+  if (!art->hatch_count) return -1;
+  unsigned room=read16(ram,0x79b);
+  for (unsigned i=0;i<art->hatch_count;++i) {
+    const SmRoomHatch *h=&art->hatches[i];
+    if (h->room==room) return y>=h->top*16 && y<h->bottom*16 ? h->left*16 : -1;
   }
+  return -1;
 }
 static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) {
   int left=scenery_hatch_left(ram,y);
@@ -20,43 +17,12 @@ static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) {
 static bool scenery_hatch_line(const uint8_t *ram,int y) {
   return scenery_hatch_left(ram,y)>=0 && foreground_room_visible(ram);
 }
-typedef struct SmRockPattern {
-  uint16_t room, x, y, expected;
-} SmRockPattern;
-static const SmRockPattern sm_rock_patterns[] = {
-  {0x91f8,16,0,0x8111}, /* Landing Site: uninterrupted cave rock. */
-  {0x92fd,16,0,0x8111}, /* Parlor. */
-  {0x93fe,50,34,0x8111}, /* West Ocean. */
-  {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
-  {0xa471,8,3,0x8131}, /* Kraid approach shaft plating. */
-  {0xa4da,17,17,0x8131}, /* Lower passage outside the lair. */
-  {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
-  {0xd387,0,0,0x8210}, /* The other side of the Plasma Spark hatch. */
-};
-typedef struct SmSceneryPortal {
-  uint16_t room,door,destination;
-  bool surroundings;
-} SmSceneryPortal;
-static const SmSceneryPortal sm_scenery_portals[]={
-  {0x93fe,0x89e2,0x9461,true},{0x9461,0x8a12,0x93fe,true},
-  {0xd340,0xa5b8,0xd387,false},{0xd387,0xa5d0,0xd340,false},
-};
 static const SmSceneryPortal *scenery_portal(const uint8_t *ram) {
-  for (unsigned i=0;i<sizeof(sm_scenery_portals)/sizeof(*sm_scenery_portals);++i)
-    if (sm_scenery_portals[i].room==read16(ram,0x79b)) return &sm_scenery_portals[i];
+  const SmRoomArt *art=g_sm_room_art;
+  for (unsigned i=0;i<art->portal_count;++i)
+    if (art->portals[i].room==read16(ram,0x79b)) return &art->portals[i];
   return NULL;
 }
-typedef struct SmRockFill {
-  uint16_t room, left, top, right, bottom, source_x, source_y, expected;
-} SmRockFill;
-static const SmRockFill sm_rock_fills[] = {
-  {0x93fe,50,35,78,46,50,34,0x8111},
-  {0x93fe,48,37,50,43,50,34,0x8111},
-  {0x93fe,78,37,80,43,50,34,0x8111},
-  {0xd340,49,0,63,22,45,31,0x8210},
-  {0xd340,50,22,63,30,45,31,0x8210},
-  {0xd340,48,21,50,27,45,31,0x8210},
-};
 typedef struct SmRockLayout {
   const uint8_t *rom;
   uint32_t source,compressed_hash;
@@ -74,13 +40,11 @@ static uint32_t scenery_hash(const uint8_t *bytes,size_t size) {
 static void scenery_prepare_layout(const uint8_t *ram,unsigned owner) {
   SmRockLayout *layout=&scenery_layouts[owner];
   unsigned room=read16(ram,0x79b),state=read16(ram,0x7bb);
-  uint32_t expected=room==0x93fe ? 0x8c4b2363u : room==0xd340 ? 0xeb8d085cu :
-      room==0xa59f ? 0xe63af215u : 0;
-  if (!expected) { layout->valid=false;layout->compressed_size=0;return; }
+  const SmRoomArt *art=g_sm_room_art;const SmRockLayoutId *known=NULL;
+  for (unsigned i=0;i<art->layout_count && !known;++i) if (art->layouts[i].room==room) known=&art->layouts[i];
+  if (!known) { layout->valid=false;layout->compressed_size=0;return; }
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
-  unsigned width=room==0x93fe ? 128 : room==0xd340 ? 64 : 32;
-  unsigned height=room==0xa59f ? 32 : 96;
-  if (w!=width || h!=height) { layout->valid=false;layout->compressed_size=0;return; }
+  if (w!=known->width || h!=known->height) { layout->valid=false;layout->compressed_size=0;return; }
   const uint8_t *record=rom_bytes(0x8f,state,3);
   uint32_t address=record ? read16(record,0)|(uint32_t)record[2]<<16 : 0;
   const uint8_t *source=rom_bytes(address>>16,address&65535,1);
@@ -98,7 +62,7 @@ static void scenery_prepare_layout(const uint8_t *ram,unsigned owner) {
   if (consumed>available) return;
   layout->compressed_size=consumed;layout->compressed_hash=scenery_hash(source,consumed);
   size_t bytes=(size_t)w*h*2;
-  if (size<bytes+2 || scenery_hash(decoded+2,bytes)!=expected) return;
+  if (size<bytes+2 || scenery_hash(decoded+2,bytes)!=known->hash) return;
   for (unsigned i=0;i<w*h;++i) layout->blocks[i]=read16(decoded,2+i*2);
   layout->valid=true;
 }
@@ -110,8 +74,8 @@ static unsigned scenery_source(const uint8_t *ram,unsigned x,unsigned y,unsigned
 }
 static unsigned scenery_rock_pattern(const uint8_t *ram) {
   unsigned room=read16(ram,0x79b);
-  for (unsigned i=0;i<sizeof(sm_rock_patterns)/sizeof(*sm_rock_patterns);++i) {
-    const SmRockPattern *p=&sm_rock_patterns[i];
+  for (unsigned i=0;i<g_sm_room_art->pattern_count;++i) {
+    const SmRockPattern *p=&g_sm_room_art->patterns[i];
     if (p->room==room) return scenery_source(ram,p->x,p->y,p->expected);
   }
   return 0;
@@ -120,13 +84,16 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
   /* These are the hidden reverse caps inside the two declared pockets.
    * Native opening draws replace their four cells; that animation must not
    * punch a hole in the visual continuation. Other changed cells still win. */
-  unsigned cap_x=room==0x93fe && x==78 ? 78 : 49;
-  unsigned cap_y=room==0x93fe ? 38 : room==0xd340 ? 22 : 0;
-  if (!cap_y || x!=cap_x || y<cap_y || y>=cap_y+4) return false;
+  const SmRoomArt *art=g_sm_room_art;const SmRockBackCap *cap=NULL;
+  for (unsigned i=0;i<art->back_cap_count && !cap;++i) {
+    const SmRockBackCap *c=&art->back_caps[i];
+    if (c->room==room && c->x==x && y>=c->y && y<c->y+4u) cap=c;
+  }
+  if (!cap) return false;
+  unsigned cap_y=cap->y;
   unsigned row=y-cap_y,closed=row==0 || row==3 ? 12 : 44;
   if ((original&0x3ff)!=closed || (original>>12)!=(row ? 13 : 12)) return false;
-  unsigned front=cap_x==78 ? 81 : 46;
-  unsigned phase=SmDoorPhase(scenery_rom_byte,NULL,ram,front,cap_y);
+  unsigned phase=SmDoorPhase(scenery_rom_byte,NULL,ram,cap->front_x,cap_y);
   if (phase==SM_DOOR_SHUT) return false;
   unsigned blank=row==0 || row==3 ? 0x82 : 0xa2;
   if (current==0x00ff || current==(blank|(original&0xc00))) return true;
@@ -143,15 +110,10 @@ static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y)
       !w || !h || (uint64_t)w*h>0x3200 || bx>=w || by>=h) return 0;
   unsigned original=layout->blocks[by*w+bx],current=read16(ram,0x10002+2*(by*w+bx));
   if (current!=original && !scenery_back_cap(ram,room,bx,by,original,current)) return 0;
-  for (unsigned i=0;i<sizeof(sm_rock_fills)/sizeof(*sm_rock_fills);++i) {
-    const SmRockFill *p=&sm_rock_fills[i];
+  for (unsigned i=0;i<g_sm_room_art->fill_count;++i) {
+    const SmRockFill *p=&g_sm_room_art->fills[i];
     if (room==p->room && bx>=p->left && bx<p->right && by>=p->top && by<p->bottom)
-      return scenery_source(ram,p->source_x,p->source_y,p->expected);
+      return scenery_source(ram,p->source_x+(p->run ? bx-p->left : 0),p->source_y,p->expected);
   }
-  /* Each new ceiling piece follows one of the existing pieces, so the
-   * original rock/destruction producer owns its lifetime, including reloads
-   * into the defeated room. No synthetic boss/event flags are needed. */
-  if (room==0xa59f && by==18 && bx>=17 && bx<30)
-    return scenery_source(ram,2+bx-17,18,0x8109);
   return 0;
 }

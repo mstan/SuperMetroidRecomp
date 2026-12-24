@@ -1,5 +1,7 @@
 #include "sm_room_preview.h"
 #include "mods/sm_world.h"
+#include "sm_room_art.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +26,10 @@ static SmWorld world;
 static bool attempted, ready;
 static Preview *residents[kResidents];
 static unsigned count;
+/* Rooms whose level, tiles or background do not decode: said once, and not
+ * decoded again every frame. */
+static struct { uint16_t room,state; } undecodable[32];
+static unsigned undecodable_count;
 static int camera_x, camera_y;
 static uint16_t word(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint8_t read_byte(void *unused, uint32_t a) {
@@ -38,12 +44,15 @@ static void clear(void) {
   count = 0;
 }
 void SmRoomPreviewSetRom(const uint8_t *rom, size_t size) {
-  clear(); image = rom; image_size = size; attempted = ready = false;
+  clear(); image = rom; image_size = size; attempted = ready = false; undecodable_count = 0;
 }
 static bool ensure_world(void) {
   if (!attempted) {
     attempted = true;
-    ready = image && image_size == 0x300000 && SmWorldLoad(&world,read_byte,NULL);
+    ready = image && image_size == SmWorldProfileNow()->image_size && SmWorldLoad(&world,read_byte,NULL);
+    if (ready && world.dropped) fprintf(stderr,"[rooms] %u room(s) left out of the world: %s\n",
+        world.dropped,world.error);
+    else if (!ready && world.error[0]) fprintf(stderr,"[rooms] no room model: %s\n",world.error);
     /* Some station exits name a cap in an earlier screen (e.g. $9822).
      * Normalize only the connected-room copy, and only when the native
      * arrival screen has a unique physical return to this save station. */
@@ -108,15 +117,16 @@ static bool decode(Preview *p, const SmWorldRoom *room, uint16_t state, uint16_t
   p->level_background=!(p->scroll_x&1) && 2u+2*p->level_bytes+p->level_bytes/2<=bytes;
   /* The common room elements occupy tile definitions 0..255 and VRAM
    * bytes $5000..$7FFF; each tileset supplies its own remaining definitions. */
-  if (!(room->area==6 ?
+  uint32_t common_blocks,common_tiles;
+  if (!SmWorldCommonTiles(read_byte,NULL,&common_blocks,&common_tiles) || !(room->area==6 ?
       SmWorldUnpack(read_byte,NULL,read_long(tileset),p->definitions,sizeof(p->definitions)) :
-      SmWorldUnpack(read_byte,NULL,0xb9a09d,p->definitions,2048) &&
+      SmWorldUnpack(read_byte,NULL,common_blocks,p->definitions,2048) &&
       SmWorldUnpack(read_byte,NULL,read_long(tileset),p->definitions+2048,6144)) ||
-      !SmWorldUnpack(read_byte,NULL,0xb98000,p->tiles+0x5000,0x3000) ||
+      !SmWorldUnpack(read_byte,NULL,common_tiles,p->tiles+0x5000,0x3000) ||
       !SmWorldUnpack(read_byte,NULL,read_long(tileset+3),p->tiles,32768) ||
       !SmWorldUnpack(read_byte,NULL,read_long(tileset+6),p->palette,sizeof(p->palette))) return false;
   if (!background(p,state,incoming)) return false;
-  unsigned fx=room->header==0x93fe || room->header==0x9461 ? read_word(s+6) : 0;
+  unsigned fx=SmRoomIs(room->header,SM_ROLE_OPEN_WATER) ? read_word(s+6) : 0;
   for (unsigned entries=0;(fx&0x8000) && entries<256;++entries,fx+=16) {
     unsigned door=read_word(0x830000u+fx);
     if (door==0xffff) break;
@@ -143,6 +153,17 @@ static bool decode(Preview *p, const SmWorldRoom *room, uint16_t state, uint16_t
     p->padding[sy*16+sx]=empty;
   }
   return true;
+}
+static bool known_undecodable(const SmWorldRoom *room, uint16_t state) {
+  for (unsigned i=0; i<undecodable_count; ++i)
+    if (undecodable[i].room==room->header && undecodable[i].state==state) return true;
+  return false;
+}
+static void note_undecodable(const SmWorldRoom *room, uint16_t state) {
+  if (undecodable_count==sizeof(undecodable)/sizeof(*undecodable)) return;
+  undecodable[undecodable_count].room=room->header; undecodable[undecodable_count++].state=state;
+  fprintf(stderr,"[rooms] room %04X (state %04X) is not shown beside others: its level, tiles or background do not decode\n",
+      room->header,state);
 }
 static bool overlaps(int x, int y, int w, int h, int left, int top, int right, int bottom) {
   return x < right && x+w > left && y < bottom && y+h > top;
@@ -237,9 +258,10 @@ void SmRoomPreviewPrepare(const uint8_t ram[0x20000], int left, int top, int rig
           p = old[j]; old[j] = NULL; break;
         }
       if (!p) {
+        if (known_undecodable(to,state)) continue;
         p = calloc(1,sizeof(*p));
         if (!p) continue;
-        if (!decode(p,to,state,d->definition)) { free(p); continue; }
+        if (!decode(p,to,state,d->definition)) { free(p); note_undecodable(to,state); continue; }
       }
       p->left=cl; p->top=ct; p->right=cr; p->bottom=cb;
       p->x=x; p->y=y; residents[count++]=p;
@@ -322,8 +344,7 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
   unsigned type=word(p->ram+0x196e);
   if (type==2 || type==4 || type==6) {
     int surface=(int16_t)word(p->ram+(type==6 ? 0x195e : 0x1962));
-    if (surface>=0 && ly>=surface-8 &&
-        (ly>=surface || SmRoomLiquidSurfaceAir(p->ram,lx,surface))) {
+    if (surface>=0 && ly>=surface-8 && SmRoomLiquidInside(p->ram,lx)) {
       unsigned fy=ly<surface ? 248u+(unsigned)(ly-surface+8) : 256u+((unsigned)(ly-surface)&255);
       unsigned tx=((unsigned)lx/8)&31,ty=fy/8;
       tile=word(p->vram+0xb000+2*(tx+(ty&31)*32+(ty>=32 ? 1024 : 0)));
@@ -368,7 +389,7 @@ static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
     int cx=view_x-p->x, cy=view_y-p->y;
     int bx=lx-cx+parallax(cx,p->scroll_x), by=ly-cy+parallax(cy,p->scroll_y);
     unsigned bt=0; bool background_valid=false;
-    if (ram && p->room==0x93fe && ly<1536) {
+    if (ram && ly<1536 && SmRoomIs(p->room,SM_ROLE_OCEAN_SKY)) {
       /* West Ocean streams its original sky rows instead of a library BG2
        * map. Its HDMA band phases remain in RAM when crossing this hatch. */
       unsigned phase=0;
@@ -425,11 +446,7 @@ bool SmRoomPreviewWaterPixelAt(unsigned index,int x,int y,const uint8_t ram[0x20
   int offset=wave*(int)scale;
   surface+=offset>=0 ? offset/256 : -((-offset+255)/256);
   if (ly<surface-8) return false;
-  if (ly<surface) {
-    if (surface>=p->height) return false;
-    unsigned block=word(p->level+2+2*((surface/16)*(p->width/16)+lx/16));
-    if ((block>>12)==8) return false;
-  }
+  if (ly<surface && surface>=p->height) return false;
   unsigned fy=ly<surface ? 248u+(unsigned)(ly-surface+8) : 256u+((unsigned)(ly-surface)&255);
   unsigned tx=((unsigned)lx/8)&31,ty=fy/8;
   unsigned tile=vram[0x5800+tx+(ty&31)*32+(ty>=32 ? 1024 : 0)];

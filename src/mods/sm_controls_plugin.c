@@ -63,6 +63,25 @@ static uint16_t HostButtons(uint16_t guest) {
   return host;
 }
 
+/* Each control scheme is a unit (sm_mod_support.h) with no hooks: it assumes
+ * the original's controller-binding translation ($91:81F4), which reads the
+ * configured buttons this file presses, and -- for the item buttons -- the
+ * HUD selection handler ($90:DD3D). Its input transform passes input through
+ * unchanged while the unit is off. */
+static const uint32_t kBindingRoutines[] = {0x9181F4, 0x90DD3D};
+static bool g_run_live, g_zm_live, g_radial_live;
+static void ArmControlUnit(const char *name, size_t routines, bool *live) {
+  /* dread-shoulders is the control scheme plus the lock-aim it is built for
+   * (sm_dread_aim.c, its own unit): one is useless or wrong without the
+   * other, so each requires the other and they go on and off together. */
+  static const char *const kDreadNeeds[] = {"Dread shoulder aim"};
+  const bool dread = !strcmp(name, "dread-shoulders");
+  SmModUnit unit = {.name = name, .routines = kBindingRoutines, .routine_count = routines,
+                    .live = live, .needs = dread ? kDreadNeeds : NULL,
+                    .need_count = dread ? 1 : 0};
+  SmModArmUnit(&unit);
+}
+
 static bool InGameplay(const uint8_t *wram) {
   unsigned state = Word(wram, kGameState);
   return state == 7 || state == 8 || state == 18;
@@ -71,13 +90,13 @@ static bool InGameplay(const uint8_t *wram) {
 /* Invert the configured Run button before recording/exchange, so the guest
  * receives ordinary deterministic input. Menus and demos retain native input. */
 static uint16_t SmRunByDefault(uint16_t buttons, const SnesModInputContext *ctx) {
-  if (!ctx->wram || !InGameplay(ctx->wram)) return buttons;
+  if (!g_run_live || !ctx->wram || !InGameplay(ctx->wram)) return buttons;
   return (uint16_t)(buttons ^ HostButtons(Word(ctx->wram, kCfgRun)));
 }
 
 static void SmRunByDefaultActivate(void) {
+  ArmControlUnit("run-by-default", 1, &g_run_live);
   snes_mod_register_input_transform(SmRunByDefault);
-  fprintf(stderr, "[mods] run by default: hold the configured Run button to walk\n");
 }
 
 /* One seat's macro state. A pulse is held for one frame and then released
@@ -117,11 +136,16 @@ static bool MorphBall(const uint8_t *wram) {
 }
 
 static uint16_t SmZeroMissionControls(uint16_t buttons, const SnesModInputContext *ctx) {
-  if (!ctx->wram || !InGameplay(ctx->wram)) {
+  if (!g_zm_live || !ctx->wram || !InGameplay(ctx->wram)) {
     Seat *seat = &g_zm_seats[ctx->player & 1];
     seat->power_bomb_selecting = seat->power_bomb_shot = seat->power_bomb_release = false;
     seat->pulse_phase = 0;
     seat->missile_held = (buttons & g_missile_shoulder) != 0;
+    /* quick-morph's air chord rides this transform while a shoulder scheme
+     * is enabled (sm_movement_plugins.c registers its own only otherwise);
+     * with this unit off the chord still belongs to quick-morph's own unit,
+     * which gates it itself. */
+    if (!g_zm_live && ctx->wram) SmQuickMorphAirInput(&buttons, ctx);
     return buttons;
   }
   if (!(g_dread_mode && (buttons&g_aim_shoulder)) && SmQuickMorphAirInput(&buttons,ctx)) return buttons;
@@ -204,8 +228,9 @@ static void SmZeroMissionActivate(void) {
   g_missile_toggle = !strcmp(missile, "toggle");
   SmDreadAimConfigure(g_dread_mode,g_aim_shoulder==SNES_PAD_R ? 0x10 : 0x20);
   memset(g_zm_seats, 0, sizeof(g_zm_seats));
+  ArmControlUnit(g_dread_mode ? "dread-shoulders" : "zero-mission controls", 2, &g_zm_live);
   snes_mod_register_input_transform(SmZeroMissionControls);
-  fprintf(stderr, "[mods] zero mission controls: aim=%s missile=%s\n", aim, missile);
+  SmModSummary(g_dread_mode ? "dread-shoulders" : "zero-mission controls", "aim %s, missile %s", aim, missile);
 }
 
 /* ── radial-menu ─────────────────────────────────────────────────────── */
@@ -231,7 +256,7 @@ static bool Owned(const uint8_t *wram, int item) {
 static int g_ring_target = -1;
 
 static uint16_t SmRadialMenu(uint16_t buttons, const SnesModInputContext *ctx) {
-  if (!ctx->wram || !InGameplay(ctx->wram)) {
+  if (!g_radial_live || !ctx->wram || !InGameplay(ctx->wram)) {
     Seat *seat=&g_radial_seats[ctx->player & 1];
     seat->radial_target=-1;seat->pulse_phase=0;
     if (ctx->player == 0) g_ring_target = -1;
@@ -255,7 +280,7 @@ static uint16_t SmRadialMenu(uint16_t buttons, const SnesModInputContext *ctx) {
 static void SmRadialRing(uint32_t *pixels, int stride, int width, int height,
                          int stage_x, const uint8_t *wram) {
   (void)width;
-  if (g_ring_target < 0 || !InGameplay(wram)) return;
+  if (!g_radial_live || g_ring_target < 0 || !InGameplay(wram)) return;
   static const char *const labels[] = {"BEAM","MSL","SUP","PB","GRP","XRY"};
   int cx = stage_x + 128, cy = 112;
   for (int item=0;item<6;++item) {
@@ -284,9 +309,9 @@ static void SmRadialMenuActivate(void) {
     }
   }
   g_ring_target = -1;
+  ArmControlUnit("radial-menu", 2, &g_radial_live);
   snes_mod_register_input_transform(SmRadialMenu);
   SmModOverlayRegister(SmRadialRing);
-  fprintf(stderr, "[mods] radial weapon menu on the right stick\n");
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_controls_plugins) {

@@ -29,12 +29,18 @@ static void SmElevatorActivate(void) {
   SmModValue speed_value;
   const char *speed = SmModOption(&speed_value, PACKAGE, FEATURE, "speed", "2x");
   uint32_t step = !strcmp(speed, "3x") ? 0x48000 : 0x30000;
-  size_t applied = 0, count = sizeof(kSites) / sizeof(kSites[0]);
+  enum { kCount = sizeof(kSites) / sizeof(kSites[0]) };
+  uint32_t sites[kCount];
+  uint16_t values[kCount];
+  size_t count = kCount;
   for (size_t i = 0; i < count; ++i) {
-    uint16_t value = kSites[i].subpixel ? (uint16_t)step : (uint16_t)(step >> 16);
-    applied += snes_mod_operand_set(kSites[i].addr, value);
+    sites[i] = kSites[i].addr;
+    values[i] = kSites[i].subpixel ? (uint16_t)step : (uint16_t)(step >> 16);
   }
-  fprintf(stderr, "[mods] elevators %s: %zu/%zu sites\n", speed, applied, count);
+  SmModUnit unit = {.name = "elevators", .operands = sites, .values = values,
+                    .operand_count = count};
+  SmModArmUnit(&unit);
+  SmModSummary("elevators", "%s", speed);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_elevator_plugin) {

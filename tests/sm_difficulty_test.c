@@ -10,7 +10,9 @@ static unsigned count,armed;
 static const char *incoming_option="2",*outgoing_option="1.5",*enemy_option="1.5",*boss_option="2",*beam_option="1.125",*missile_option="1.25";
 int snes_mod_register_activation_plugin(const char *id,SNESModActivationCallback fn) { (void)id;assert(count<3);callbacks[count++]=fn;return 1; }
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) { reset=fn;return 1; }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name;(void)pcs;armed+=(unsigned)n;return n; }
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name;(void)pcs;armed+=(unsigned)n;return n; }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 uint16_t SmModReadRom16(uint32_t address) { return address==0xa0ec4f || address==0xa0e18f; }
 const char *SmModOption(SmModValue *v,const char *p,const char *f,const char *o,const char *fallback) {
  (void)p;(void)f;const char *s=fallback;

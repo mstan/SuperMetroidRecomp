@@ -1,6 +1,7 @@
 #include "sm_room_runtime.h"
 #include "sm_activity.h"
 #include "sm_door.h"
+#include "sm_room_art.h"
 #include "sm_shot_view.h"
 #include "snes/interp816.h"
 #include <stddef.h>
@@ -126,6 +127,12 @@ static uint8_t read_bus(void *context, uint32_t a) {
       case 0x4217: return (uint8_t)(r->remainder>>8);
     }
   }
+  /* Nothing is connected at $6000-$7FFF of the system banks, nor below $8000
+   * of the other ROM banks except $70-$7D's save RAM: the game's own bus
+   * answers 0 there (cart_readLorom), and rooms with an empty enemy set read
+   * just below their list. */
+  unsigned bank=(a>>16)&0x7f;
+  if (bank<0x40 ? lo>=0x6000 : bank<0x70) return 0;
   fail(r,"unsupported room read",a); return 0;
 }
 static void write_bus(void *context, uint32_t a, uint8_t v) {
@@ -315,6 +322,11 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
    * surface sentinels when its running FX state is promoted. */
   put(r,0x195e,65535); put(r,0x1962,65535);
   put(r,0x1976,0x8000); put(r,0x1982,2);
+  /* The same routine's display defaults ($88:83B6): no fixed colour, mosaic
+   * or window. Another room's glow must not light this one through an empty
+   * subscreen (the original's first missile room). */
+  r->ram[0x74]=0x20; r->ram[0x75]=0x40; r->ram[0x76]=0x80;
+  r->ram[0x57]=0; r->ram[0x69]=0x13; r->ram[0x6f]=0; r->ram[0x72]=0;
   memset(r->ram+0x370,0,0x400);
   memset(r->ram+0x619,0,0x24);
   put(r,0x330,0); /* never inherit the active machine's pending VRAM requests */
@@ -335,12 +347,13 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   for (unsigned i=0; i<512; ++i) r->ram[0xc200+i]=read(context,0x9a8000u+i);
   for (unsigned i=0; i<0x2000; ++i) r->vram[0x8000+i]=read(context,0x9ab200u+i);
   for (unsigned i=0; i<0x2e00; ++i) r->vram[0xc000+i]=read(context,0x9ad200u+i);
-  if (!(room->area==6 ?
+  uint32_t common_blocks,common_tiles;
+  if (!SmWorldCommonTiles(read,context,&common_blocks,&common_tiles) || !(room->area==6 ?
       SmWorldUnpack(read,context,ram_long(r,0x7c0),r->ram+0xa000,8192) :
-      SmWorldUnpack(read,context,0xb9a09d,r->ram+0xa000,2048) &&
+      SmWorldUnpack(read,context,common_blocks,r->ram+0xa000,2048) &&
       SmWorldUnpack(read,context,ram_long(r,0x7c0),r->ram+0xa800,6144)) ||
       !SmWorldUnpack(read,context,ram_long(r,0x7c6),r->ram+0xc200,512) ||
-      !SmWorldUnpack(read,context,0xb98000,r->vram+0x5000,0x3000) ||
+      !SmWorldUnpack(read,context,common_tiles,r->vram+0x5000,0x3000) ||
       !SmWorldUnpack(read,context,ram_long(r,0x7c3),r->vram,32768)) {
     fail(r,"invalid resident graphics",state); return r;
   }
@@ -373,7 +386,7 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   if (((unsigned)rom_long(r,0x8f0018u+state)&65535)==0xc97b) {
     r->ram[0x5d]=0x66;put(r,0x7eb,9); /* validated scenic stores from C97B; no room/boss script call */
   }
-  if (room->header==0xdf45 && word(r->ram+0x7df)==0xe51f) {
+  if (SmRoomIs(room->header,SM_ROLE_CERES_SHAFT) && word(r->ram+0x7df)==0xe51f) {
     /* E4E0's scenic state for the Ceres shaft, also used at its native
      * initial spawn. The packed Mode7 map/characters already came from this
      * state's tileset. Never run its entry PLM, room script or progression. */
@@ -400,13 +413,19 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   SmRoomRuntimeEnableActors(r);
   return r;
 }
+static bool baby_scene(unsigned id,unsigned parameter) {
+  /* The baby Metroid and the living creature it drains ($A9:EF37, $A9:D7C4).
+   * The scene has no boss flag, but starts when the player walks in, and
+   * only from the right; the corpses in the room are ordinary actors. */
+  return id==0xeebf || (id==0xed7f && !parameter);
+}
 static bool entry_only(const SmRoomRuntime *r,unsigned id,unsigned parameter) {
   /* Kraid's native boss flag belongs only to the body. Its seven dependent
    * parts use fixed body/peer slots and must enter with that same encounter;
    * compacting them into a preview without the body executes invalid AI. */
   bool kraid_part=id>=0xe2ff && id<=0xe47f && !((id-0xe2ff)%0x40);
   return id && ((r->read(r->context,0xa00010u+id) || r->read(r->context,0xa00011u+id)) ||
-      kraid_part || (id==0xe23f && (parameter==2 || parameter==3)));
+      kraid_part || baby_scene(id,parameter) || (id==0xe23f && (parameter==2 || parameter==3)));
 }
 bool SmRoomRuntimeEntryOnly(const SmRoomRuntime *r,const uint8_t ram[0x20000]) {
   if (!r || !ram) return false;
@@ -444,7 +463,7 @@ static void prepare_population(SmRoomRuntime *r) {
     uint32_t a=0xb40000u+r->tileset+4*i;
     unsigned id=read(context,a) | read(context,a+1)<<8;
     if (id==65535) break;
-    if (entry_only(r,id,0)) continue;
+    if (entry_only(r,id,1)) continue; /* art of kinds that never show here */
     for (unsigned j=0; j<4; ++j) r->tileset_data[tiles*4+j]=read(context,a+j);
     ++tiles;
   }
@@ -542,7 +561,7 @@ bool SmRoomRuntimeStepVisible(SmRoomRuntime *r,int samus_x,int samus_y,int camer
  * Mirror the low/high byte, unit-increment transfers used by the shaft. */
 static bool shaft_transfers(SmRoomRuntime *r) {
   unsigned tail=word(r->ram+0x334);
-  if (!tail || word(r->ram+0x79b)!=0xdf45) return true;
+  if (!tail || !SmRoomIs(word(r->ram+0x79b),SM_ROLE_CERES_SHAFT)) return true;
   if (tail>0x60 || tail%9) { fail(r,"invalid shaft transfer queue",tail);return false; }
   for (unsigned i=0;i<tail;i+=9) {
     const uint8_t *q=r->ram+0x2d0+i;
@@ -904,6 +923,9 @@ bool SmRoomRuntimeCapture(SmRoomRuntime *r,const uint8_t ram[0x20000],const uint
   for (unsigned i=0; i<0x8000; ++i) { r->vram[2*i]=(uint8_t)vram[i]; r->vram[2*i+1]=(uint8_t)(vram[i]>>8); }
   /* A suspended resident has no authority over the actual player's body. */
   put(r,0xe12,1);
+  /* The next entry starts the scene again; it does not go on without her. */
+  for (unsigned i=0; i<32; ++i) if (baby_scene(word(r->ram+0xf78+64*i),word(r->ram+0xfb4+64*i)))
+    memset(r->ram+0xf78+64*i,0,64);
   if (!r->actors) {
     for (unsigned i=0; i<32; ++i) if (!SmRoomEnvironmentEnemy(word(r->ram+0xf78+64*i)))
       memset(r->ram+0xf78+64*i,0,64);
@@ -920,7 +942,7 @@ bool SmRoomRuntimeCaptureActive(SmRoomRuntime *r,const uint8_t ram[0x20000],cons
    * scripted player state. Keep the canvas and resume with native entry
    * initialization just as we do for a first approach. */
   bool previous=r->actors;
-  bool lab=word(ram+0x79b)==0xe0b5 && word(ram+0x93f)<2;
+  bool lab=SmRoomIs(word(ram+0x79b),SM_ROLE_CERES_LAB) && word(ram+0x93f)<2;
   r->actors=!lab;
   bool ok=SmRoomRuntimeCapture(r,ram,vram);
   r->actors=ok || previous;
@@ -932,6 +954,10 @@ static bool item_slot(const SmRoomRuntime *r,const uint8_t ram[0x20000],unsigned
   for (unsigned i=0; i<40; ++i) if (word(ram+0x1c37+2*i)==header &&
       word(ram+0x1c87+2*i)==word(r->ram+0x1c87+2*source) &&
       word(ram+0x1dc7+2*i)==word(r->ram+0x1dc7+2*source)) { *destination=i;return true; }
+  return false;
+}
+static bool resident_item(const SmRoomRuntime *r,const uint8_t ram[0x20000],unsigned active) {
+  for (unsigned i=0,j; i<40; ++i) if (item_slot(r,ram,i,&j) && j==active) return true;
   return false;
 }
 static bool has_item_slots(const SmRoomRuntime *r,const uint8_t ram[0x20000]) {
@@ -955,6 +981,10 @@ static void promote_enemy_graphics(const SmRoomRuntime *r,uint16_t vram[0x8000])
     for (unsigned j=0;j<size/2;++j) vram[target+j]=(uint16_t)word(r->vram+2*(target+j));
   }
 }
+/* Why the last promotion was refused; for the log only. */
+static const char *promote_problem="";
+static bool refused(const char *why) { promote_problem=why;return false; }
+const char *SmRoomRuntimePromoteProblem(void) { return promote_problem; }
 static bool promote_gate_projectiles(const SmRoomRuntime *r,uint8_t *ram) {
   unsigned slots[18],count=0;bool reserved[18]={false};
   /* Gate projectiles identify their PLM by block coordinate, never its slot.
@@ -1054,18 +1084,18 @@ static bool promote_eye_cap(const SmRoomRuntime *r, uint8_t *ram,
 }
 bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *r,uint8_t ram[0x20000],bool *redraw) {
   if (redraw) *redraw=false;
-  if (!r || r->error[0] || word(ram+0x79b)!=word(r->ram+0x79b) || word(ram+0x7bb)!=word(r->ram+0x7bb)) return false;
+  if (!r || r->error[0] || word(ram+0x79b)!=word(r->ram+0x79b) || word(ram+0x7bb)!=word(r->ram+0x7bb)) return refused("the shown room is not the one the game loaded");
   /* Encounter doors retain the actual entry scripts/lock initialization. */
   if (SmRoomRuntimeEntryOnly(r,ram)) return true;
   unsigned w=word(r->ram+0x7a5),h=word(r->ram+0x7a7);
-  if (!r->actors && !promote_gate_projectiles(r,ram)) return false;
+  if (!r->actors && !promote_gate_projectiles(r,ram)) return refused("no free projectile for a gate");
   for (unsigned i=0; i<40; ++i) if (gate_plm(word(r->ram+0x1c37+2*i))) {
     unsigned header=word(r->ram+0x1c37+2*i),block=word(r->ram+0x1c87+2*i)/2;
-    if (block>=w*h) return false;
+    if (block>=w*h) continue; /* a leftover script outside the level owns no cell of it */
     int slot=-1;
     for (unsigned j=0; j<40; ++j) if (word(ram+0x1c37+2*j)==header && word(ram+0x1c87+2*j)==2*block) { slot=(int)j;break; }
     if (slot<0) { slot=39;while (slot>=0 && word(ram+0x1c37+2*(unsigned)slot)) --slot; }
-    if (slot<0) return false;
+    if (slot<0) return refused("no free block script");
     const unsigned arrays[]={0x1c37,0x1c87,0x1cd7,0x1d27,0x1d77,0x1dc7,0x1e17,0xde1c,0xde6c,0xdebc,0xdf0c};
     for (unsigned j=0; j<sizeof(arrays)/sizeof(*arrays); ++j)
       memcpy(ram+arrays[j]+2*(unsigned)slot,r->ram+arrays[j]+2*i,2);
@@ -1073,19 +1103,34 @@ bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *r,uint8_t ram[0x20000],bool 
     unsigned cells=header<=0xc832 ? 5 : 3;
     for (unsigned j=0; j<cells; ++j) {
       int at=header<=0xc832 ? (int)block+(header<=0xc82a ? 1 : -1)*(int)(j*w) : (int)block+(int)j-1;
-      if (at<0 || (unsigned)at>=w*h) return false;
+      if (at<0 || (unsigned)at>=w*h) continue;
       if (redraw && word(ram+0x10002+2*(unsigned)at)!=word(r->ram+0x10002+2*(unsigned)at)) *redraw=true;
       memcpy(ram+0x10002+2*(unsigned)at,r->ram+0x10002+2*(unsigned)at,2);
       ram[0x16402+(unsigned)at]=r->ram[0x16402+(unsigned)at];
     }
   }
+  /* A gate's shoot block draws once and is done. Where the room lists it
+   * before the gate, the loader's new copy would draw over the gate's top. */
+  for (unsigned i=0; i<40; ++i) {
+    unsigned header=word(ram+0x1c37+2*i),cell=word(ram+0x1c87+2*i);bool resident=false;
+    if (header!=0xc836 && header!=0xc83a) continue;
+    for (unsigned j=0; j<40; ++j) resident|=word(r->ram+0x1c37+2*j)==header && word(r->ram+0x1c87+2*j)==cell;
+    if (resident) continue;
+    ram[0x1c37+2*i]=ram[0x1c38+2*i]=0;
+    for (unsigned at=cell/2 ? cell/2-1 : 0; at<=cell/2+1 && at<w*h; ++at) {
+      if (redraw && word(ram+0x10002+2*at)!=word(r->ram+0x10002+2*at)) *redraw=true;
+      memcpy(ram+0x10002+2*at,r->ram+0x10002+2*at,2);ram[0x16402+at]=r->ram[0x16402+at];
+    }
+  }
   for (unsigned door=0; door<r->door_count; ++door) {
     unsigned block=r->door_blocks[door],orientation=r->door_orientations[door];
     unsigned step=orientation<2 ? w : 1;
-    if (block+3*step>=w*h) return false;
     if (!promote_eye_cap(r,ram,block,step)) continue;
     for (unsigned k=0; k<4; ++k) {
       unsigned at=block+k*step;
+      /* Cartridges keep caps from an earlier, taller layout (9C5E, D72A in the
+       * original). Those cells are not part of this level. */
+      if (at>=w*h) break;
       /* The loader uploaded its own cap before promotion. Once an opening
        * PLM has finished, no later draw repairs that tilemap automatically. */
       if (redraw && word(ram+0x10002+2*at)!=word(r->ram+0x10002+2*at)) *redraw=true;
@@ -1097,7 +1142,7 @@ bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *r,uint8_t ram[0x20000],bool 
     for (unsigned i=0; i<40; ++i) if (word(r->ram+0x1c87+2*i)==2*block &&
         SmDoorHeader(word(r->ram+0x1c37+2*i)) && word(r->ram+0x1c37+2*i)!=0xc83e) {
       int slot=39; while (slot>=0 && word(ram+0x1c37+2*(unsigned)slot)) --slot;
-      if (slot<0) return false;
+      if (slot<0) return refused("no free block script");
       const unsigned arrays[]={0x1c37,0x1c87,0x1cd7,0x1d27,0x1d77,0x1dc7,0x1e17,0xde1c,0xde6c,0xdebc,0xdf0c};
       for (unsigned j=0; j<sizeof(arrays)/sizeof(*arrays); ++j) {
         unsigned src=arrays[j]+2*i,dst=arrays[j]+2*(unsigned)slot;
@@ -1107,15 +1152,15 @@ bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *r,uint8_t ram[0x20000],bool 
   }
   /* A permanent native grapple break outlives its deleted PLM. Carry only
    * authored breakable grapple cells whose actual-entry baseline is intact. */
-  if (!promote_grapple_tiles(r,ram,redraw)) return false;
+  if (!promote_grapple_tiles(r,ram,redraw)) return refused("the level data does not decode");
   /* These five transient cartridge responses belong to the touched terrain.
    * Allocate their running phase without replacing actual-entry scripts. */
   for (unsigned i=0; i<40; ++i) if (grapple_plm(word(r->ram+0x1c37+2*i))) {
-    unsigned block=word(r->ram+0x1c87+2*i)/2;if (block>=w*h) return false;
+    unsigned block=word(r->ram+0x1c87+2*i)/2;if (block>=w*h) continue;
     int slot=-1;
     for (unsigned j=0; j<40; ++j) if (grapple_plm(word(ram+0x1c37+2*j)) && word(ram+0x1c87+2*j)==2*block) { slot=(int)j;break; }
     if (slot<0) { slot=39;while (slot>=0 && word(ram+0x1c37+2*(unsigned)slot)) --slot; }
-    if (slot<0) return false;
+    if (slot<0) return refused("no free block script");
     const unsigned arrays[]={0x1c37,0x1c87,0x1cd7,0x1d27,0x1d77,0x1dc7,0x1e17,0xde1c,0xde6c,0xdebc,0xdf0c};
     for (unsigned j=0; j<sizeof(arrays)/sizeof(*arrays); ++j) {
       unsigned src=arrays[j]+2*i,dst=arrays[j]+2*(unsigned)slot;ram[dst]=r->ram[src];ram[dst+1]=r->ram[src+1];
@@ -1129,7 +1174,15 @@ bool SmRoomRuntimePromoteDoors(const SmRoomRuntime *r,uint8_t ram[0x20000],bool 
         unsigned a=arrays[k]+2*i,b=arrays[k]+2*j;ram[b]=r->ram[a];ram[b+1]=r->ram[a+1];
       }
       unsigned block=word(r->ram+0x1c87+2*i)/2;
-      if (block>=w*h) return false;
+      if (block>=w*h) continue;
+      memcpy(ram+0x10002+2*block,r->ram+0x10002+2*block,2);ram[0x16402+block]=r->ram[0x16402+block];
+    }
+    /* The room has already dismissed its collected items. The loader's new
+     * scripts for them would claim another of the four art slots each. */
+    for (unsigned j=0; j<40; ++j) if (item_plm(word(ram+0x1c37+2*j)) && !resident_item(r,ram,j)) {
+      unsigned argument=word(ram+0x1dc7+2*j),block=word(ram+0x1c87+2*j)/2;
+      if (argument>=512 || !(ram[0xd870+argument/8]&1u<<(argument&7)) || block>=w*h) continue;
+      ram[0x1c37+2*j]=ram[0x1c38+2*j]=0;
       memcpy(ram+0x10002+2*block,r->ram+0x10002+2*block,2);ram[0x16402+block]=r->ram[0x16402+block];
     }
     memcpy(ram+0x1c2d,r->ram+0x1c2d,10);

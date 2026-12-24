@@ -6,9 +6,11 @@
 uint8_t g_ram[0x20000];
 static SNESModActivationCallback reset;
 int snes_mod_register_reset_callback(SNESModActivationCallback cb) { reset=cb;return 1; }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t n) {
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t n) {
   (void)name;assert(n==4 && pcs[0]==0x9181a9 && pcs[1]==0x908ea9);return n;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 /* Native pose table values at the observation points used by this test. */
 uint16_t SmModReadRom16(uint32_t at) {
   assert(at>=0x91b62b && (at-0x91b62b)%8==0);

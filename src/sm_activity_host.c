@@ -16,7 +16,8 @@ static unsigned local_view(void) {
 #if SM_VIEW_ACTIVITY
   int w = 0, h = 0;
   if (g_window) SDL_GetWindowSize(g_window, &w, &h);
-  return (unsigned)SmCalculateViewport(&g_sm_video, w, h).extra;
+  SmVideoSettings presented = SmVideoPresented();
+  return (unsigned)SmCalculateViewport(&presented, w, h).extra;
 #else
   return 0;
 #endif
@@ -32,7 +33,7 @@ static bool network_active(void) {
 static void capture_profile(uint8_t out[2]) {
   if (!local_profile_valid) {
     local_extra = local_view(); local_profile_valid = true;
-    local_flags=(g_sm_video.enhanced ? 4u : 0u) | (g_sm_video.neighboring_logic ? 8u : 0u) |
+    local_flags=(SmVideoPresented().enhanced ? 4u : 0u) | (g_sm_video.neighboring_logic ? 8u : 0u) |
         (g_sm_video.seamless ? 16u : 0u) | (g_sm_video.connected_rooms ? 64u : 0u);
   }
   out[0] = (uint8_t)local_extra; out[1] = (uint8_t)((SM_VIEW_ACTIVITY ? (0xa0 | SM_ACTIVITY_PROFILE) : 0xa0) | local_flags);

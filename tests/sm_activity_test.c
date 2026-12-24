@@ -50,6 +50,16 @@ int main(void) {
     enemy(1,256+(int)extra+radius,0);assert(SmActivityEnemyHorizontalVisible(ram,64,extra,normal!=0));
     enemy(1,257+(int)extra+radius,0);assert(!SmActivityEnemyHorizontalVisible(ram,64,extra,normal!=0));
   }
+  /* Sprite columns: nothing changes without the wide view or where the nine
+   * bits hold the position; beyond them the sprite is out of sight. */
+  for (int origin=-900; origin<=900; ++origin) for (int offset=-128; offset<128; offset+=7) {
+    uint16_t entry=(uint16_t)((offset&511)|0x8000),column=(uint16_t)(origin+entry);int x=origin+offset;
+    assert(SmActivitySpriteColumn((uint16_t)origin,entry,column,0)==column);
+    int stored=SmActivitySpriteColumn((uint16_t)origin,entry,column,214)&511;if (stored>=256) stored-=512;
+    if (x>=-256 && x<256) assert(stored==x); /* the original's own range */
+    else assert(stored+16<=0);               /* never inside the picture */
+    if (x>-230 && x<470) assert((stored&511)==(x&511)); /* the widest view keeps its sprites */
+  }
   put(0x911,0xff00);put(0xf7a+64,104);assert(SmActivityEnemyHorizontalVisible(ram,64,214,false));
   assert(!SmActivityEnemyHorizontalVisible(ram,1,214,false) && !SmActivityEnemyHorizontalVisible(ram,64,215,false));
   const unsigned widths[]={43,96,213,214};

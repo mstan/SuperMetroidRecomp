@@ -25,16 +25,17 @@ static void SmXrayActivate(void) {
   const char *speed = SmModOption(&speed_value, PACKAGE, FEATURE, "aim-speed", "2x");
   uint16_t clamp = !strcmp(width, "widest") ? 26 : 18;
   uint16_t step = !strcmp(speed, "1x") ? 1 : 2;
-  size_t applied = 0, count = 2;
-  applied += snes_mod_operand_set(0x888791, (uint16_t)(clamp + 1));
-  applied += snes_mod_operand_set(0x888799, clamp);
-  if (step != 1) {
-    count += sizeof(kStepSites) / sizeof(kStepSites[0]);
-    for (size_t i = 0; i < sizeof(kStepSites) / sizeof(kStepSites[0]); ++i)
-      applied += snes_mod_operand_set(kStepSites[i], step);
-  }
-  fprintf(stderr, "[mods] xray width=%u step=%u: %zu/%zu sites\n",
-          (unsigned)clamp, (unsigned)step, applied, count);
+  uint32_t sites[2 + sizeof(kStepSites) / sizeof(kStepSites[0])] = {0x888791, 0x888799};
+  uint16_t values[2 + sizeof(kStepSites) / sizeof(kStepSites[0])] = {(uint16_t)(clamp + 1), clamp};
+  size_t count = 2;
+  if (step != 1)
+    for (size_t i = 0; i < sizeof(kStepSites) / sizeof(kStepSites[0]); ++i, ++count) {
+      sites[count] = kStepSites[i];
+      values[count] = step;
+    }
+  SmModUnit unit = {.name = "xray", .operands = sites, .values = values, .operand_count = count};
+  SmModArmUnit(&unit);
+  SmModSummary("xray", "width %u, step %u", (unsigned)clamp, (unsigned)step);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_xray_plugin) {

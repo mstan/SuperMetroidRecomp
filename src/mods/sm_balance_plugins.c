@@ -38,8 +38,6 @@
  */
 
 #include <stdbool.h>
-#include <stdio.h>
-
 #include "mod_hook.h"
 #include "mod_runtime.h"
 #include "sm_mod_support.h"
@@ -128,9 +126,18 @@ uint32 SmTourianCorpsePaletteHook(CpuState *cpu, uint32 pc24) {
 
 static void SmTourianExitActivate(void) {
   static const uint32_t kHooks[] = {0xA9F29A, 0x84C794, 0x8FE618, 0x82DF56, 0xA9DC5F};
-  size_t armed = SmModArmHooks("tourian-exit", kHooks, 5);
-  g_tourian = true;
-  fprintf(stderr, "[mods] tourian exit: %zu/5 hooks\n", armed);
+  /* It recognises the three Tourian rooms by their header, state and
+   * condition addresses ($8F:DC19-$DCF6), the two door PLM arguments in the
+   * Dust Torizo and Big Boy room PLM lists, and copies the corpse palette
+   * from $A9:F8A6; it selects the population at $A1:E28E. */
+  static const SnesModDataRange kData[] = {
+    {0x8FDC19, 0xDE}, {0xA9F8A6, 32}, {0xA1E28E, 2},
+  };
+  /* Tourian boss bit 4, which the original never sets. */
+  static const SnesModRamRange kState[] = {{0x7ED82D, 0x7ED82D}};
+  SmModUnit unit = {.name = "tourian-exit", .hooks = kHooks, .hook_count = 5,
+      .data = kData, .data_count = 3, .state = kState, .state_count = 1, .live = &g_tourian};
+  SmModArmUnit(&unit);
 }
 
 /* ── power-bomb-reveal ────────────────────────────────────────────────── */
@@ -146,9 +153,7 @@ uint32 SmPbRevealHook(CpuState *cpu, uint32 pc24) {
 
 static void SmPowerBombRevealActivate(void) {
   static const uint32_t kHooks[] = {0x84CF70, 0x84CFA9};
-  size_t armed = SmModArmHooks("power-bomb-reveal", kHooks, 2);
-  g_pb_reveal = true;
-  fprintf(stderr, "[mods] power bomb reveal: %zu/2 hooks\n", armed);
+  SmModArmHooksLive("power-bomb-reveal", kHooks, 2, &g_pb_reveal);
 }
 
 static void SmBalanceReset(void) {

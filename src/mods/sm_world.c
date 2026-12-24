@@ -26,6 +26,18 @@ bool SmWorldDoorHatch(const SmWorld *world, const SmWorldDoor *door,
 #include <stdlib.h>
 #include <string.h>
 
+const SmWorldProfile kSmWorldOriginal={0x300000,0x9000,0xe200,0x88fc,0xacf0,NULL,0};
+static const SmWorldProfile *profile=&kSmWorldOriginal;
+void SmWorldSetProfile(const SmWorldProfile *p) { profile=p ? p : &kSmWorldOriginal; }
+const SmWorldProfile *SmWorldProfileNow(void) { return profile; }
+bool SmWorldDoorHeader(unsigned p) { return p>=profile->door_first && p<profile->door_end; }
+void SmWorldLayoutRanges(SmWorldRange out[SM_WORLD_LAYOUT_RANGES]) {
+  out[0]=(SmWorldRange){0x8f0000u|profile->room_first,(uint32_t)(profile->room_end-profile->room_first)};
+  out[1]=(SmWorldRange){0x830000u|profile->door_first,(uint32_t)(profile->door_end-profile->door_first)};
+  out[2]=(SmWorldRange){0x949139,0x100};
+  out[3]=(SmWorldRange){0x9492e9,16};
+  out[4]=(SmWorldRange){0xa9b333,8};
+}
 typedef struct Reader { SmWorldRead byte; void *context; } Reader;
 static uint8_t B(Reader r, uint32_t a) { return r.byte(r.context, a); }
 static uint16_t W(Reader r, uint32_t a) { return (uint16_t)(B(r,a) | B(r,a+1) << 8); }
@@ -34,9 +46,11 @@ static uint16_t Ram(const uint8_t *p, unsigned a) { return (uint16_t)(p[a] | p[a
 static bool Fail(SmWorld *w, const char *why, uint32_t at) {
   snprintf(w->error, sizeof(w->error), "%s at $%06X", why, (unsigned)at); return false;
 }
+/* A table of SmWorld is full: no room's fault, so loading stops. */
+static bool Full(SmWorld *w, const char *why, uint32_t at) { w->full=true; return Fail(w,why,at); }
 static bool Header(Reader r, uint16_t h) {
   uint32_t a = 0x8f0000u | h;
-  return h >= 0x9000 && h < 0xe200 && B(r,a+1) <= SM_WORLD_AREAS &&
+  return h >= profile->room_first && h < profile->room_end && B(r,a+1) <= SM_WORLD_AREAS &&
     B(r,a+2) < 64 && B(r,a+3) < 31 && B(r,a+4) && B(r,a+4) <= 16 &&
     B(r,a+5) && B(r,a+5) <= 16 && W(r,a+9) >= 0x8000;
 }
@@ -58,7 +72,7 @@ static bool State(SmWorld *w, Reader r, uint16_t room, uint16_t state) {
   if (state < 0x8000 || state > 0xffe6) return Fail(w, "invalid room state", state);
   for (unsigned i=0; i<w->state_count; ++i)
     if (w->state_rooms[i] == room && w->states[i] == state) return true;
-  if (w->state_count == SM_WORLD_STATES) return Fail(w, "state capacity", state);
+  if (w->state_count == SM_WORLD_STATES) return Full(w, "state capacity", state);
   w->state_rooms[w->state_count] = room; w->states[w->state_count++] = state;
   (void)r; return true;
 }
@@ -115,12 +129,24 @@ size_t SmWorldUnpack(SmWorldRead read, void *context, uint32_t source,
   if (!read || !destination || !(source & 0x8000)) return 0;
   return Unpack((Reader){read, context}, source, destination, capacity);
 }
+/* LDA #bank<<8 / STA $48 / LDA #address / STA $47: the decompressor's source. */
+static bool SourceOperand(Reader r,uint32_t at,uint32_t *source) {
+  if (B(r,at)!=0xa9 || W(r,at+3)!=0x4885 || B(r,at+5)!=0xa9 || W(r,at+8)!=0x4785) return false;
+  *source=(uint32_t)B(r,at+2)<<16|W(r,at+6);
+  return (*source&0x8000)!=0;
+}
+bool SmWorldCommonTiles(SmWorldRead read, void *context, uint32_t *blocks, uint32_t *tiles) {
+  Reader r={read,context};uint32_t again;
+  /* Both loaders of the block definitions must agree. */
+  return read && SourceOperand(r,0x82e795,tiles) && SourceOperand(r,0x82e83b,blocks) &&
+      SourceOperand(r,0x82eaeb,&again) && again==*blocks;
+}
 static bool Drop(SmWorld *w,uint16_t room,uint16_t state,uint16_t plm,unsigned bts,unsigned x,unsigned y) {
   for (unsigned i=0; i<w->marker_count; ++i) {
     const SmWorldMarker *m=&w->markers[i];
     if (m->kind==SM_MAP_DROP && m->room==room && m->state==state && m->x/16==x/16 && m->y/16==y/16) return true;
   }
-  if (w->marker_count==SM_WORLD_MARKERS) return Fail(w,"drop marker capacity",room);
+  if (w->marker_count==SM_WORLD_MARKERS) return Full(w,"drop marker capacity",room);
   w->markers[w->marker_count++]=(SmWorldMarker){room,state,plm,(uint16_t)bts,(uint8_t)x,(uint8_t)y,SM_MAP_DROP,0,3};
   return true;
 }
@@ -133,7 +159,7 @@ static unsigned EndpointRank(Reader r,const SmWorldDoor *door,unsigned x,unsigne
   unsigned rank=0;
   for (unsigned i=0; i<64; ++i) {
     unsigned p=W(r,0x8f0000u+list+2*i);
-    if (p<0x88fc || p>=0xacf0) break;
+    if (!SmWorldDoorHeader(p)) break;
     uint32_t a=0x830000u+p;unsigned back=B(r,a+3);
     if (W(r,a)!=door->source || (B(r,a+2)&0x80) || back>=8 || (back&3)!=(dir^1)) continue;
     if (back<4) {
@@ -177,7 +203,9 @@ static bool LevelDoors(SmWorld *w, Reader r, SmWorldRoom *room, uint16_t state) 
     }
     if ((tile&0xf000) != 0x9000) continue;
     unsigned index=bts&0x7f;
-    if (index >= room->door_count) return Fail(w,"level door index outside list",room->header);
+    /* A door block numbered past the room's list leads nowhere: content leaves
+     * such blocks where nobody gets to. The room's real doors still count. */
+    if (index >= room->door_count) continue;
     SmWorldDoor *d=&w->doors[room->first_door+index];
     unsigned x=i%(room->width*16),y=i/(room->width*16);
     if (d->block_x<0 || EndpointRank(r,d,x,y)>EndpointRank(r,d,(unsigned)d->block_x,(unsigned)d->block_y)) {
@@ -209,7 +237,7 @@ static bool Marker(SmWorld *w, uint16_t room, uint16_t state, uint16_t plm,
     const SmWorldMarker *m=&w->markers[i];
     if (m->room==room && m->state==state && m->plm==plm && m->x==x && m->y==y && m->argument==argument) return true;
   }
-  if (w->marker_count==SM_WORLD_MARKERS) return Fail(w,"marker capacity",plm);
+  if (w->marker_count==SM_WORLD_MARKERS) return Full(w,"marker capacity",plm);
   w->markers[w->marker_count++]=(SmWorldMarker){room,state,plm,argument,x,y,(uint8_t)kind,(uint8_t)detail,(uint8_t)direction};
   return true;
 }
@@ -252,9 +280,46 @@ static const SmWorldDoor *UncappedAnchor(const SmWorld *w,const SmWorldDoor *doo
   }
   return match;
 }
+static bool Skipped(uint16_t header) {
+  for (unsigned i=0; i<profile->skip_count; ++i) if (profile->skip[i]==header) return true;
+  return false;
+}
+/* Leave room `n` out for the reason in w->error, noted in `left`. */
+static void LeaveOut(SmWorld *w,bool *bad,unsigned n,char *left,size_t capacity) {
+  if (bad[n]) return;
+  bad[n]=true;
+  if (Skipped(w->rooms[n].header)) return;
+  size_t used=strlen(left);
+  if (++w->dropped<=8 && used<capacity)
+    snprintf(left+used,capacity-used,"%s$%04X (%.100s)",used ? ", " : "",w->rooms[n].header,w->error);
+}
+/* Remove the rooms left out with their doors, states and markers. */
+static void Compact(SmWorld *w,const bool *bad,bool *physical) {
+  unsigned rooms=0,doors=0,states=0,markers=0;
+  for (unsigned i=0; i<w->state_count; ++i) {
+    unsigned n=0; while (w->rooms[n].header!=w->state_rooms[i]) ++n;
+    if (bad[n]) continue;
+    w->state_rooms[states]=w->state_rooms[i]; w->states[states++]=w->states[i];
+  }
+  for (unsigned i=0; i<w->marker_count; ++i) {
+    unsigned n=0; while (w->rooms[n].header!=w->markers[i].room) ++n;
+    if (!bad[n]) w->markers[markers++]=w->markers[i];
+  }
+  for (unsigned n=0; n<w->room_count; ++n) {
+    if (bad[n]) continue;
+    SmWorldRoom room=w->rooms[n]; unsigned first=doors;
+    for (unsigned i=0; i<room.door_count; ++i,++doors) {
+      w->doors[doors]=w->doors[room.first_door+i]; physical[doors]=physical[room.first_door+i];
+    }
+    room.first_door=(uint16_t)first; w->rooms[rooms++]=room;
+  }
+  w->room_count=(uint16_t)rooms; w->door_count=(uint16_t)doors;
+  w->state_count=(uint16_t)states; w->marker_count=(uint16_t)markers;
+}
 bool SmWorldLoad(SmWorld *w, SmWorldRead read, void *context) {
   if (!w || !read) return false;
   memset(w,0,sizeof(*w)); Reader r={read,context};
+  bool bad[SM_WORLD_ROOMS]={0}; char left[sizeof(w->error)]="";
   if (!Header(r,0x91f8)) return Fail(w,"stock Landing Site missing",0x8f91f8);
   w->rooms[w->room_count++].header=0x91f8;
   /* Ceres is a disconnected cartridge graph. It has room scenery and doors,
@@ -265,43 +330,54 @@ bool SmWorldLoad(SmWorld *w, SmWorldRead read, void *context) {
     SmWorldRoom *room=&w->rooms[i]; uint32_t a=0x8f0000u|room->header;
     room->area=B(r,a+1); room->x=B(r,a+2); room->y=B(r,a+3)+1;
     room->width=B(r,a+4); room->height=B(r,a+5); room->first_door=w->door_count;
-    if (!States(w,r,room)) return false;
+    bool usable=States(w,r,room);
+    if (!usable) LeaveOut(w,bad,i,left,sizeof(left));
     uint16_t list=W(r,a+9);
     for (unsigned j=0; j<64; ++j) {
       uint16_t ptr=W(r,0x8f0000u+list+2*j);
-      if (ptr<0x88fc || ptr>=0xacf0) break;
+      if (!SmWorldDoorHeader(ptr)) break;
       uint32_t da=0x830000u|ptr; uint16_t target=W(r,da);
       /* Elevator dummy entries have no room pointer but still occupy a slot. */
       if (target && !Header(r,target)) break;
-      if (w->door_count==SM_WORLD_DOORS) return Fail(w,"door capacity",ptr);
+      if (w->door_count==SM_WORLD_DOORS) return Full(w,"door capacity",ptr);
       w->doors[w->door_count++]=(SmWorldDoor){ptr,room->header,target,(uint16_t)j,-1,-1,
         B(r,da+3),B(r,da+2),B(r,da+4),B(r,da+5),B(r,da+6),B(r,da+7),false};
       ++room->door_count;
       if (target && !SmWorldFindRoom(w,target)) {
-        if (w->room_count==SM_WORLD_ROOMS) return Fail(w,"room capacity",target);
+        if (w->room_count==SM_WORLD_ROOMS) return Full(w,"room capacity",target);
         w->rooms[w->room_count++].header=target;
       }
-      if (j==63) return Fail(w,"unterminated door list",a);
+      if (j==63) { usable=Fail(w,"unterminated door list",a); LeaveOut(w,bad,i,left,sizeof(left)); }
     }
-    if (!LevelDoors(w,r,room,room->default_state)) return false;
+    if (usable && Skipped(room->header)) { usable=false; LeaveOut(w,bad,i,left,sizeof(left)); }
+    if (usable && !LevelDoors(w,r,room,room->default_state)) LeaveOut(w,bad,i,left,sizeof(left));
+    if (w->full) return false;
   }
   for (unsigned i=0; i<w->state_count; ++i) {
     uint16_t state=w->states[i], room=w->state_rooms[i];
-    SmWorldRoom *owner=NULL;
-    for (unsigned j=0; j<w->room_count; ++j) if (w->rooms[j].header==room) { owner=&w->rooms[j]; break; }
+    SmWorldRoom *owner=NULL; unsigned n=0;
+    for (; n<w->room_count; ++n) if (w->rooms[n].header==room) { owner=&w->rooms[n]; break; }
     if (!owner) return Fail(w,"state room missing",state);
-    if (state!=owner->default_state && !LevelDoors(w,r,owner,state)) return false;
+    if (bad[n]) continue;
+    if (state!=owner->default_state && !LevelDoors(w,r,owner,state)) {
+      if (w->full) return false;
+      LeaveOut(w,bad,n,left,sizeof(left)); continue;
+    }
     uint32_t p=0x8f0000u+W(r,0x8f0000u+state+20);
     if (!(p&0x8000)) continue;
     for (unsigned j=0; j<256; ++j,p+=6) {
       uint16_t plm=W(r,p); if (!plm) break;
       if (!Marker(w,room,state,plm,B(r,p+2),B(r,p+3),W(r,p+4))) return false;
-      if (j==255) return Fail(w,"unterminated PLM population",p);
+      if (j==255) { Fail(w,"unterminated PLM population",p); LeaveOut(w,bad,n,left,sizeof(left)); }
     }
   }
   bool physical[SM_WORLD_DOORS]={0};
   for (unsigned i=0; i<w->door_count; ++i) physical[i]=w->doors[i].block_x>=0;
-  if (!ScriptedDoors(w,r)) return false;
+  if (!ScriptedDoors(w,r)) for (unsigned n=0; n<w->room_count; ++n)
+    if (w->rooms[n].header==0xdd58) LeaveOut(w,bad,n,left,sizeof(left));
+  Compact(w,bad,physical);
+  if (!w->room_count) return false;   /* error: the last room's own */
+  memcpy(w->error,left,sizeof(w->error));
   for (unsigned i=0; i<w->door_count; ++i) {
     SmWorldDoor *d=&w->doors[i];
     if (d->block_x<0 || d->direction>=4 || (d->flags&0x80)) continue;

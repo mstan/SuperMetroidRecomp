@@ -46,6 +46,15 @@ static const int8_t kStepX[10] = {0, 1, 1, 1, 0, 0, -1, -1, -1, 0};
 static const int8_t kStepY[10] = {-1, -1, 0, 1, 1, 1, 1, 0, -1, -1};
 
 static bool g_always;
+/* The unit's live state (sm_mod_support.h): the pose table ($91:B629, 8 bytes
+ * per pose), the arm-cannon table ($90:C7DF, one word per pose), the
+ * projectile origins it mirrors from InitProjectilePositionDirection
+ * ($90:BA56) and the solid block types of $94:9515. */
+static bool g_sight_live;
+static void SightChanged(bool live, const char *reason) {
+  (void)reason;
+  SmRendererRequireSightMask(live);
+}
 
 static uint16_t Word(const uint8_t *wram, uint16_t addr) {
   return (uint16_t)(wram[addr] | wram[addr + 1] << 8);
@@ -104,7 +113,7 @@ static bool Solid(const uint8_t *wram, int x, int y) {
 
 static void SmLaserSightDraw(uint32_t *pixels, int stride, int width, int height,
                              int stage_x, const uint8_t *wram) {
-  if (!g_rom || Word(wram, kGameState) != 8) return;
+  if (!g_sight_live || !g_rom || Word(wram, kGameState) != 8) return;
   SmPlayerView player;
   bool presented = SmDisplay_GetPlayer(&player);
   if (presented) wram = player.ram;
@@ -144,12 +153,16 @@ static void SmLaserSightDraw(uint32_t *pixels, int stride, int width, int height
 static void SmLaserSightActivate(void) {
   SmModValue when;
   g_always = !strcmp(SmModOption(&when, PACKAGE, "laser-sight", "when", "diagonal"), "always");
-  SmRendererRequireSightMask(true);
+  static const uint32_t routines[] = {0x90BA56};
+  static const SnesModDataRange data[] = {{0x91B629, 0xFD * 8}, {0x90C7DF, 0xFD * 2}, {0x949515, 32}};
+  SmModUnit unit = {.name = "laser-sight", .routines = routines, .routine_count = 1,
+                    .data = data, .data_count = 3, .live = &g_sight_live, .on_change = SightChanged};
+  SmModArmUnit(&unit);
   SmModOverlayRegister(SmLaserSightDraw);
-  fprintf(stderr, "[mods] laser sight (%s)\n", g_always ? "always" : "diagonal aim");
+  SmModSummary("laser-sight", "%s", g_always ? "always" : "diagonal aim");
 }
 
-static void SmLaserSightReset(void) { SmRendererRequireSightMask(false); }
+static void SmLaserSightReset(void) { g_sight_live = false; SmRendererRequireSightMask(false); }
 
 SNES_MOD_CONSTRUCTOR(sm_register_laser_sight_plugin) {
   snes_mod_register_reset_callback(SmLaserSightReset);

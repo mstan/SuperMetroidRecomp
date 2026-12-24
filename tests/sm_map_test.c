@@ -47,9 +47,11 @@ const char *SmModOption(SmModValue *out,const char *pkg,const char *feature,cons
   snprintf(out->text,sizeof(out->text),"%s",!strcmp(option,"background") ? (pause_option?"paused":"live") : fallback);
   return out->text;
 }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t count) {
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t count) {
   assert(!strcmp(name,"minimap") && count==1 && pcs[0]==0x828b47); ++hook_arms; return count;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 uint16_t SmModReadRom16(uint32_t at) { last_read=at; return adapter_probe ? 0x1234 : 0; }
 
 #include "../src/mods/sm_map_plugin.c"

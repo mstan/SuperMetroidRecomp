@@ -9,6 +9,7 @@
 #include "mod_runtime.h"
 #include "sm_mod_overlay.h"
 #include "sm_mod_support.h"
+#include "sm_mod_unit_test_stub.h"
 
 static const char *g_options[8][2];
 static bool g_custom_radial,g_dread_feature,g_dread_configured;
@@ -20,8 +21,9 @@ int snes_mod_runtime_feature_enabled_c(const char *package,const char *feature) 
        (!strcmp(feature,"dread-shoulders") && g_dread_feature));
 }
 static SNESModInputTransform g_transform;
+static unsigned g_air_morph_calls;
 bool SmQuickMorphAirInput(uint16_t *buttons,const SnesModInputContext *ctx) {
-  (void)buttons; (void)ctx; return false;
+  (void)buttons; (void)ctx; ++g_air_morph_calls; return false;
 }
 int snes_mod_register_activation_plugin(const char *id, SNESModActivationCallback cb) {
   (void)id; (void)cb; return 1;
@@ -275,6 +277,14 @@ int main(void) {
   assert(Step(SNES_PAD_L|SNES_PAD_DOWN|SNES_PAD_RIGHT,0,0)==(SNES_PAD_L|SNES_PAD_DOWN|SNES_PAD_RIGHT));
   SetWord(kGameState,15);assert(Step(SNES_PAD_L|SNES_PAD_DOWN,0,0)==(SNES_PAD_L|SNES_PAD_DOWN));
   g_dread_feature=false;SmZeroMissionActivate();assert(!g_dread_configured);
+  /* The shoulder scheme's unit off (its routines changed): quick-morph's air
+   * chord, which rides this transform, still reaches quick-morph's unit. */
+  SmZeroMissionActivate();
+  g_zm_live = false;
+  unsigned calls = g_air_morph_calls;
+  assert(Step(SNES_PAD_L | SNES_PAD_DOWN, 0, 0) == (SNES_PAD_L | SNES_PAD_DOWN));   /* raw otherwise */
+  assert(g_air_morph_calls == calls + 1);
+  g_zm_live = true;
   puts("sm_controls_test: PASS");
   return 0;
 }

@@ -8,6 +8,43 @@
 enum { SM_WORLD_AREAS = 6, SM_WORLD_ROOMS = 512, SM_WORLD_DOORS = 2048,
        SM_WORLD_MARKERS = 4096, SM_WORLD_STATES = 2048 };
 typedef uint8_t (*SmWorldRead)(void *context, uint32_t address);
+
+/* Where the content keeps its rooms and doors. The original's is built in; a
+ * title that plays other content in the same formats supplies its own
+ * (sm_content.h `world`). */
+typedef struct SmWorldProfile {
+  uint32_t image_size;             /* the whole loaded image, bytes */
+  uint16_t room_first, room_end;   /* room headers and states, bank $8F: [first,end) */
+  uint16_t door_first, door_end;   /* door headers, bank $83: [first,end) */
+  /* Rooms known to be unusable (a broken level nobody can enter, say): left
+   * out without a word. A room the parser finds unusable by itself is left
+   * out too, and named in SmWorld.error. */
+  const uint16_t *skip; unsigned skip_count;
+} SmWorldProfile;
+extern const SmWorldProfile kSmWorldOriginal;
+/* Process-wide, set before anything is parsed; NULL is the original's. */
+void SmWorldSetProfile(const SmWorldProfile *profile);
+const SmWorldProfile *SmWorldProfileNow(void);
+/* Can `pointer` be a door header of this content (bank $83)? */
+bool SmWorldDoorHeader(unsigned pointer);
+
+/* The fixed addresses this parser reads, for feature-unit declarations
+ * (sm_mod_support.h, snesrecomp mod_group.h): the profile's room and door
+ * headers, the BTS->PLM tables ($94:9139, per-area $94:92E9) and the escape
+ * door call at $A9:B333. A loaded image that edits any of it is outside what
+ * the parser describes. */
+typedef struct SmWorldRange { uint32_t pc24, length; } SmWorldRange;
+enum { SM_WORLD_LAYOUT_RANGES = 5 };
+void SmWorldLayoutRanges(SmWorldRange out[SM_WORLD_LAYOUT_RANGES]);
+/* The room elements every tileset shares: compressed block definitions
+ * (0..255) and tiles, read from the operands of the game's own loaders. False
+ * when those are not the instructions expected there. For unit declarations,
+ * SM_WORLD_COMMON_TILES lists the operand sites as {address, length}. */
+bool SmWorldCommonTiles(SmWorldRead read, void *context, uint32_t *blocks, uint32_t *tiles);
+#define SM_WORLD_COMMON_TILES {0x82E795, 10}, {0x82E83B, 10}, {0x82EAEB, 10}
+/* Original routines that define those formats: LoadDoorHeader, LoadRoomHeader,
+ * LoadStateHeader, SpawnHardcodedPlm. */
+#define SM_WORLD_LAYOUT_ROUTINES 0x82DE12, 0x82DE6F, 0x82DEF2, 0x8483D7
 typedef enum SmWorldMarkerKind {
   SM_MAP_ITEM, SM_MAP_SAVE, SM_MAP_MAP, SM_MAP_ENERGY, SM_MAP_AMMO,
   SM_MAP_CAP, SM_MAP_GATE, SM_MAP_DROP
@@ -38,9 +75,14 @@ typedef struct SmWorld {
   uint16_t tiles[SM_WORLD_AREAS][2048];
   uint8_t station_map[SM_WORLD_AREAS][256];
   uint16_t room_at[SM_WORLD_AREAS][2048]; /* index + 1, zero if unmapped */
-  char error[128];
+  uint16_t dropped;   /* unusable rooms left out, besides the profile's own */
+  bool full;          /* loading failed because one of these tables is full */
+  char error[256];    /* why loading failed; else the first rooms left out */
 } SmWorld;
 
+/* False when there is no world to speak of (`error`). One unusable room does
+ * not matter to the others: it is left out, with its doors. A door that leads
+ * there stays, and finds no room. */
 bool SmWorldLoad(SmWorld *world, SmWorldRead read, void *context);
 /* Bounded cartridge decoder shared by the map and room preview renderer. */
 size_t SmWorldUnpack(SmWorldRead read, void *context, uint32_t source,

@@ -51,8 +51,10 @@ native body and camera stages separately. Foreground continuation recognizes
 solid padding by its tile definition and respects real air and portal ownership.
 Overlapping unused allocations retain the active room's foreground texture;
 authored connected scenery still takes precedence. Native camera placement stays
-with the departing room until scrolling setup rebases it. Liquid surface texels
-stop at solid banks while the liquid body keeps its native raster behavior.
+with the departing room until scrolling setup rebases it. A liquid's surface
+row is drawn over the whole width of its room, solid blocks included, as the
+original draws it (a pool may be filled with solid-type blocks). Surface, body and
+the room's effect colour stop at the room's bounds.
 
 Hatch promotion requests a native column redraw when copied cells change. This
 keeps the visible cap synchronized after its opening PLM has completed.

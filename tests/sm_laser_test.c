@@ -5,6 +5,7 @@
 #include "sm_renderer.h"
 #include "sm_mod_overlay.h"
 #include "sm_mod_support.h"
+#include "sm_mod_unit_test_stub.h"
 #include "mod_runtime.h"
 
 static uint8_t image[0x90000], live[0x20000], shown[0x20000];

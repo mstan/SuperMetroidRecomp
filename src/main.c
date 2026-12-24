@@ -58,8 +58,13 @@
 #include "sm_spc_player.h"
 #include "sm_replay.h"
 #include "sm_activity.h"
-#if defined(RECOMP_LAUNCHER)
+#include "sm_content.h"
+#include "sm_room_art.h"
+#include "mods/sm_world.h"
+#include "sm_host_units.h"
+#include "program_sources.h"
 #include "presentation_settings.h"
+#if defined(RECOMP_LAUNCHER)
 #include "mods/sm_mod_overlay.h"
 #endif
 
@@ -97,9 +102,11 @@ void SmDisplay_SyncCaptureGeneration(void) {
   }
 }
 
+/* Wanted by the settings and its feature unit holds on the loaded image
+ * (sm_host_units.h). While the unit is off the original presentation runs and
+ * the settings are left as the player saved them. */
 static bool SmCustomRendererEnabled(void) {
-  return g_sm_video.enhanced || g_sm_video.fps_enabled || SmConnectedRoomsEnabled() ||
-      SmActivityNetworkWide() || SmRendererNeedsSightMask();
+  return SmHostUnitLive(SM_HOST_RENDERER);
 }
 
 bool SmDisplay_IsWidescreenActive(void) { return g_sm_viewport.enhanced; }
@@ -109,6 +116,10 @@ bool SmDisplay_GetPlayer(SmPlayerView *player) {
   return g_snes && SmRendererGetNativePlayer(g_snes->ppu, player);
 }
 
+static bool SmOffersSettings(void) {
+  const SmContentFeatures *offers = &g_sm_content.offers;
+  return SmContentRenderer() || offers->diagnostics;
+}
 static void SmAfterConfig(void) {
   fprintf(stderr, "SM renderer: native=%d row-plan=%d\n", SM_NATIVE_RASTER,
 #if defined(SM_NATIVE_ROW_PLAN) && SM_NATIVE_RASTER
@@ -117,27 +128,49 @@ static void SmAfterConfig(void) {
           0
 #endif
   );
-  if (!SmVideoLoad(&g_sm_video, kSmVideoConfig))
+  SmWorldSetProfile(g_sm_content.world);
+  SmRoomArtSet(g_sm_content.room_art);
+  /* A title that offers none of these settings has no settings file. */
+  if (!SmOffersSettings()) SmVideoDefaults(&g_sm_video);
+  else if (!SmVideoLoad(&g_sm_video, kSmVideoConfig))
     fprintf(stderr, "[video] Invalid settings in %s; valid entries retained.\n", kSmVideoConfig);
+  SmPresentationLimit(&g_sm_video);
   SmRendererReset();
   /* Compatibility with existing capture commands: these select the custom
    * renderer, never the old guest activation/culling overrides. */
-  {
+  if (g_sm_content.offers.widescreen) {
     const char *ws_env = getenv("SNESRECOMP_WIDESCREEN");
     if (ws_env && *ws_env) g_sm_video.enhanced = atoi(ws_env) != 0;
     const char *aspect = getenv("SM_VIDEO_ASPECT");
     if (aspect && !SmParseAspect(aspect, &g_sm_video.aspect))
       fprintf(stderr, "[video] Ignoring invalid SM_VIDEO_ASPECT\n");
   }
-  g_sm_viewport = SmCalculateViewport(&g_sm_video, 16, 9);
-  host_report_breadcrumb("custom renderer: %d aspect=%s fps=%u hud=%d",
-                         SmCustomRendererEnabled(), SmAspectName(g_sm_video.aspect),
-                         g_sm_video.fps, g_sm_video.hud_anchored);
+  { SmVideoSettings presented = SmVideoPresented();
+    g_sm_viewport = SmCalculateViewport(&presented, 16, 9); }
 }
 
-static void SmOnRomLoaded(const uint8_t *rom, size_t size) {
+/* Host-side ROM readers (renderer, rooms, room preview) read the image the
+ * machine runs: g_snes->cart->rom after SnesInit, copier header already
+ * removed, the prepared image (sm_content.h). on_rom_loaded's buffer is the
+ * host's pre-SnesInit copy and is not that image. A guarded image edit writes
+ * that image in place (same pointer and size); the readers re-read it after
+ * every commit so nothing they derived from the old bytes survives. */
+static void SmRefreshRomReaders(const char *entry) {
+  (void)entry;
+  const Cart *cart = g_snes ? g_snes->cart : NULL;
+  const uint8_t *rom = cart ? cart->rom : NULL;
+  size_t size = cart ? cart->romImageSize : 0;
   SmRendererSetRom(rom, size);
-  SmRoomsSetRom(rom,size);
+  SmRoomsSetRom(rom, size);
+}
+
+static void SmOnMachineReady(void) {
+  /* The content's RAM claims feed every feature unit's RAM check; then the
+   * host units are requested and decided. */
+  if (g_sm_content.machine_ready) g_sm_content.machine_ready();
+  SmHostUnitsStart();
+  SmRefreshRomReaders("machine ready");
+  (void)snes_image_edit_add_observer(SmRefreshRomReaders);
 }
 
 static void SmOnReset(void) {
@@ -161,9 +194,7 @@ static int SmKeepPacingDebt(void) {
 }
 
 static void SmPrepareFrame(int drawable_w, int drawable_h, int *frame_w, int *frame_h) {
-  g_sm_viewport = SmCalculateViewport(&g_sm_video, drawable_w, drawable_h);
-  SmActivityViewport(&g_sm_viewport);
-  SmReplayViewport(&g_sm_viewport);
+  g_sm_viewport = SmPresentedViewport(drawable_w, drawable_h);
   *frame_w = g_sm_viewport.width;
   *frame_h = SM_HEIGHT;
 }
@@ -173,7 +204,7 @@ static void SmPrepareFrame(int drawable_w, int drawable_h, int *frame_w, int *fr
 static void SmBeginSimFrame(unsigned number) {
   SmDisplay_SyncCaptureGeneration();
   SmPauseOptions_SyncToGuest();
-  SmRendererSetInterpolationEnabled(g_sm_video.fps_enabled);
+  SmRendererSetInterpolationEnabled(SmVideoPresented().fps_enabled);
   SmRendererSetDoorPresentation(g_sm_video.door_presentation);
   if (SmCustomRendererEnabled()) SmRendererBeginFrame(g_ram, number);
 }
@@ -195,6 +226,13 @@ static void SmEndSimFrame(const uint8_t *field, unsigned number) {
 }
 
 #if SM_NATIVE_RASTER
+/* Lines left to the full-view renderer that it could not draw (it ran out of
+ * memory): the field is shown incomplete for this frame. */
+static void SmReportUndrawnField(void) {
+  static bool said;
+  if (!said) fprintf(stderr, "[sm-render] a frame could not be drawn\n");
+  said = true;
+}
 static void SmPublishNativeField(uint8_t *field, unsigned number) {
   (void)number;
   g_sm_composed_ready = false;
@@ -206,12 +244,12 @@ static void SmPublishNativeField(uint8_t *field, unsigned number) {
      * a discrete widescreen frame and an interpolated one every guest tick. */
     const uint32_t *native = SmRendererStockFrame();
     if (native) memcpy(field, native, 256 * 224 * sizeof(*native));
-    else if (SmRendererNativeLines()) abort();
+    else if (SmRendererNativeLines()) SmReportUndrawnField();
     return;
   }
   if (!g_sm_render_valid ||
       !SmRendererDraw(g_sm_output, g_sm_viewport, g_sm_video.hud_anchored, 1)) {
-    if (SmRendererNativeLines()) abort();
+    if (SmRendererNativeLines()) SmReportUndrawnField();
     return;
   }
   g_sm_composed_view = g_sm_viewport;
@@ -311,8 +349,12 @@ static const SnesHdFrame *SmHdFrame(void) {
 }
 
 #if defined(RECOMP_LAUNCHER)
+/* Settings exist only for the features this title offers (sm_content.h). */
 static const struct RecompLauncherCModProvider *SmMods(void) {
   return SmPresentationSettings(&g_sm_video, kSmVideoConfig);
+}
+static const SnesWidescreenMod *SmWidescreen(void) {
+  return g_sm_content.offers.widescreen ? SmWidescreenDeclaration() : NULL;
 }
 #endif
 
@@ -381,6 +423,7 @@ static uint8_t sm_before_files[kSmBatterySize];
 static bool sm_observe_save;
 
 static void SmBeforeRunFrame(void) {
+  if (g_sm_content.save_before_frame) { g_sm_content.save_before_frame(); return; }
   sm_observe_save = g_sram && g_sram_size == kSmBatterySize &&
       !snes_netplay_active() && !SnesReplaySessionPlaying();
   if (sm_observe_save)
@@ -392,6 +435,7 @@ static unsigned SmBatteryWord(const uint8_t *p) {
 }
 
 static void SmCommitNativeSave(void) {
+  if (g_sm_content.save_after_frame) { g_sm_content.save_after_frame(); return; }
   if (!sm_observe_save || !g_sram || g_sram_size != kSmBatterySize ||
       !memcmp(sm_before_files, g_sram, sizeof(sm_before_files))) return;
   for (unsigned i = 0; i < 3; i++) {
@@ -454,9 +498,17 @@ static void SmAfterRunFrame(const SnesDesktopHostFrameStats *st) {
 
 static const char *const kInputActions[] = {"Fire missile"};
 
+/* The custom renderer publishes the HD frames; without it there are none. */
+static int SmHdMode7Supported(void) { return g_sm_content.offers.hd_mode7; }
+
+static int SmPrepareRom(uint8_t **rom, size_t *size, const char *path, char *reason, size_t cap) {
+  return g_sm_content.prepare_rom ? g_sm_content.prepare_rom(rom, size, path, reason, cap) : 1;
+}
+
 static const SnesDesktopHostGame kSuperMetroidHost = {
-  .display_name = "Super Metroid",
-  .window_title = "Super Metroid (Recompiled)",
+  .display_name = SNESRECOMP_GAME_NAME,
+  .rom_name = SNESRECOMP_ROM_DISPLAY_NAME,   /* the ROM is the original's in every title */
+  .window_title = SNESRECOMP_GAME_NAME " (Recompiled)",
   .region = SNESRECOMP_ROM_REGION,
   .rom_file = SNESRECOMP_ROM_FILE,
   .expected_sha256_hex = SNESRECOMP_ROM_EXPECTED_SHA256,
@@ -482,10 +534,12 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
   .create_spc_player = &SmSpcPlayer_Create,
 #if defined(RECOMP_LAUNCHER)
   .mods_provider = &SmMods,
-  .widescreen_mod = &SmWidescreenDeclaration,
+  .widescreen_mod = &SmWidescreen,
 #endif
   .after_config = &SmAfterConfig,
-  .on_rom_loaded = &SmOnRomLoaded,
+  /* What this executable plays (sm_content.h). */
+  .prepare_rom_with_reason = &SmPrepareRom,
+  .on_machine_ready = &SmOnMachineReady,
   .on_reset = &SmOnReset,
   .before_run_frame = &SmBeforeRunFrame,
   .after_run_frame = &SmAfterRunFrame,
@@ -502,6 +556,7 @@ static const SnesDesktopHostGame kSuperMetroidHost = {
 #endif
   .draw_frame = &SmDrawFrame,
   .hd_frame = &SmHdFrame,
+  .hd_mode7_supported = &SmHdMode7Supported,
   .presentation_hz = &SmPresentationHzHook,
   .old_rewind_key = "Shift+F12",
   .window_base_width = &SmDisplay_GetWindowBaseWidth,

@@ -52,8 +52,16 @@ enum {
 };
 
 enum { kQuitIdle, kQuitRequested, kQuitFading, kQuitNavigating };
-static bool g_quit_enabled;
+/* Each unit's live state (sm_mod_support.h). */
+static bool g_quit_enabled, g_return_live;
 static uint32_t g_quit_state;
+/* Going off mid-quit: drop the request. A fade already handed to the game's
+ * own Game Over step finishes natively; navigation input stops at once. */
+static void QuitUnwind(void) { g_quit_state = kQuitIdle; }
+static void QuitUnitChanged(bool live, const char *reason) {
+  (void)reason;
+  if (!live) QuitUnwind();
+}
 
 bool SmQuitFileSelectEnabled(void) { return g_quit_enabled; }
 bool SmQuitFileSelectRequest(void) {
@@ -109,7 +117,7 @@ static uint16_t SmQuitNavigationInput(uint16_t buttons,const SnesModInputContext
 
 uint32 SmReturnToTitleHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
-  if (RAM16(cpu, kGameState) != 0x27) return 0;
+  if (!g_return_live || RAM16(cpu, kGameState) != 0x27) return 0;
   uint16_t fn = RAM16(cpu, kCinematicFunction);
   if (fn == kQuitMarker) {
     if (!FadeOut(cpu)) return 0;
@@ -135,15 +143,23 @@ uint32 SmReturnToTitleHook(CpuState *cpu, uint32 pc24) {
 
 static void SmReturnToTitleActivate(void) {
   static const uint32_t kHooks[] = {0x8BD44F};
-  size_t n = SmModArmHooks("return-to-title", kHooks, 1);
-  fprintf(stderr, "[mods] return to title: %zu/1 hooks\n", n);
+  /* The final-screen step and the marker it compares $1F51 with; it mirrors
+   * HandleFadeOut ($80:8924). */
+  static const uint32_t kRoutines[] = {0x8BE7BA, 0x8B9A47, 0x808924};
+  SmModUnit unit = {.name = "return-to-title", .hooks = kHooks, .hook_count = 1,
+      .routines = kRoutines, .routine_count = 3, .live = &g_return_live};
+  SmModArmUnit(&unit);
 }
 static void SmQuitFileSelectActivate(void) {
   static const uint32_t pcs[]={0x8289e5};
-  g_quit_enabled=true; SmModArmHooks("quit-to-file-select",pcs,1);
+  static const uint32_t routines[]={0x808924};   /* FadeOut mirrors HandleFadeOut */
+  SmModUnit unit={.name="quit-to-file-select",.hooks=pcs,.hook_count=1,
+      .routines=routines,.routine_count=1,.live=&g_quit_enabled,.on_change=QuitUnitChanged,
+      .unwind_restored=QuitUnwind};   /* the request is part of a snapshot */
+  SmModArmUnit(&unit);
   snes_mod_register_input_transform(SmQuitNavigationInput);
 }
-static void SmReturnReset(void) { g_quit_enabled=false; g_quit_state=kQuitIdle; }
+static void SmReturnReset(void) { g_quit_enabled=g_return_live=false; g_quit_state=kQuitIdle; }
 
 SNES_MOD_CONSTRUCTOR(sm_register_return_to_title_plugin) {
   snes_mod_register_reset_callback(SmReturnReset);

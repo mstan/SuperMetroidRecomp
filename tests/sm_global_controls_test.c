@@ -3,6 +3,7 @@
 #include <string.h>
 #include "mod_runtime.h"
 #include "sm_mod_support.h"
+#include "sm_mod_unit_test_stub.h"
 static const char *shoot="X";
 int snes_mod_register_activation_plugin(const char *id,SNESModActivationCallback callback) { (void)id;(void)callback;return 1; }
 int snes_mod_register_reset_callback(SNESModActivationCallback callback) { (void)callback;return 1; }

@@ -4,50 +4,39 @@
 #include "sm_shot_view.h"
 #include "sm_activity.h"
 #include "mod_hook.h"
+#include "common_rtl.h"
 #include "mods/sm_spin_hazards.h"
 #include <stdio.h>
-#include <stdlib.h>
 /* The body dispatch PCs are shared with the elective screw-attack block
  * behavior. That callback applies this core room query before its own policy. */
-extern bool SmCombatShotBlockDispatchActive(void);
-static SmEprojLoan eproj_loan;
 static unsigned entity_phase;
-bool SmRoomCollisionFrameBegin(void) {
-  bool enabled=SmConnectedRoomsEnabled() && g_sm_video.seamless;
-  const uint32_t body[]={0x949527,0x94953e},inside[]={0x949b9e,0x949bd3,0x949c18};
-  const uint32_t shots[]={0x94a1b5,0x94a1d6,0x94a1cd,0x94a1ee,
-      0x94a2a8,0x94a337,0x94a3bb,0x94a3c3,0x94a3cd,0x94a44d,0x94a455,0x94a45f,0x94a4c6,0x94a530};
-  const uint32_t eprojs[]={0x868886,0x86889e,0x86889d,0x8688b5};
-  const uint32_t actors[]={0xa0c845,0xa0c879};
-  const uint32_t entities[]={0xa08fd4,0xa09168,0xa0a391,0x868104,0x868124,0x868118,0x868091,0x8680fe,0xa09419,0x938070,0x9381d0};
-  const uint32_t contacts[]={0xa0a07a,0xa09a5a,0xa0a143,0xa09b7f,0xa0a236,0xa09d23,0xa09923,0xa099f9,0x86efea,0xa0a326,0x868d5c};
-  const uint32_t viewport[]={0xa0ad79,0xa0ad85,0xa0adf5,0xa0ae05};
-  for (unsigned i=0; i<4; ++i) if (!snes_mod_hook_arm(viewport[i],SmActivityExtra()!=0)) return false;
-  entity_phase=0;
-  for (unsigned i=0; i<sizeof(entities)/sizeof(*entities); ++i)
-    if (!snes_mod_hook_arm(entities[i],SmConnectedRoomsEnabled()) && SmConnectedRoomsEnabled()) return false;
-  if (eproj_loan.active) { fprintf(stderr,"[sm-rooms] unfinished native projectile terrain loan\n");return false; }
-  for (unsigned i=0; i<sizeof(eprojs)/sizeof(*eprojs); ++i)
-    if (!snes_mod_hook_arm(eprojs[i],SmConnectedRoomsEnabled()) && SmConnectedRoomsEnabled()) return false;
-  for (unsigned i=0; i<sizeof(actors)/sizeof(*actors); ++i)
-    if (!snes_mod_hook_arm(actors[i],SmConnectedRoomsEnabled()) && SmConnectedRoomsEnabled()) return false;
-  for (unsigned i=0; i<sizeof(contacts)/sizeof(*contacts); ++i)
-    if (!snes_mod_hook_arm(contacts[i],SmConnectedRoomsEnabled() ||
-        (contacts[i]==0xa0a07a && SmCombatSpinHazardsActive())) &&
-        (SmConnectedRoomsEnabled() || (contacts[i]==0xa0a07a && SmCombatSpinHazardsActive()))) return false;
-  for (unsigned i=0; i<sizeof(shots)/sizeof(*shots); ++i)
-    if (!snes_mod_hook_arm(shots[i],SmConnectedRoomsEnabled()) && SmConnectedRoomsEnabled()) return false;
-  for (unsigned i=0; i<2; ++i)
-    if (!snes_mod_hook_arm(body[i],enabled || SmCombatShotBlockDispatchActive())) return false;
-  for (unsigned i=0; i<3; ++i) if (!snes_mod_hook_arm(inside[i],enabled)) {
-    if (enabled) fprintf(stderr,"[sm-rooms] missing generated collision hook $%06X\n",(unsigned)inside[i]);
-    return !enabled;
+/* The hooks are held by feature units (sm_host_units.c): connected rooms,
+ * seamless doors and extra activity each hold all of theirs while their checks
+ * hold on the loaded image, or none. Shared hooks (body dispatch, fire geyser)
+ * stay held while any owner holds them, so every callback below gates on its
+ * own unit's live state. No hook is armed here, and no frame is declined for a
+ * feature that is off. */
+static struct { SmEprojLoan loan;uint16_t tile;uint8_t bts;unsigned room,state; } suspended;
+void SmRoomCollisionSuspend(void) {
+  SmEprojLoan *loan=SmRoomsEprojLoan();
+  entity_phase=0;suspended.loan=*loan;
+  SmRoomCollisionEndSlope(g_ram);
+  if (!loan->active) return;
+  suspended.tile=(uint16_t)SmShotWord(g_ram,0x10002);suspended.bts=g_ram[0x16402];
+  suspended.room=SmShotWord(g_ram,0x79b);suspended.state=SmShotWord(g_ram,0x7bb);
+  uint16_t unused=0;(void)SmEprojEnd(g_ram,&unused,loan->horizontal,loan);
+}
+void SmRoomCollisionResume(void) {
+  if (!suspended.loan.active) return;
+  if (SmConnectedRoomsEnabled() && suspended.room==SmShotWord(g_ram,0x79b) &&
+      suspended.state==SmShotWord(g_ram,0x7bb)) {
+    *SmRoomsEprojLoan()=suspended.loan;
+    SmEprojLend(g_ram,suspended.tile,suspended.bts,&suspended.loan);
   }
-  if (!snes_mod_hook_arm(0xa0a9e1,enabled) && enabled) return false;
-  return true;
+  suspended.loan.active=false;
 }
 uint32 SmRoomSolidEntryHook(CpuState *cpu,uint32 pc24) {
-  if (SmConnectedRoomsEnabled() && g_sm_video.seamless && cpu->X<2048 && !(cpu->X&63) &&
+  if (SmSeamlessEnabled() && cpu->X<2048 && !(cpu->X&63) &&
       SmRoomsEntryFrameAir(cpu->ram,cpu->X/64)) return (pc24&0xff0000u)|0xa9e9;
   return 0;
 }
@@ -58,11 +47,18 @@ uint32 SmRoomActivityHook(CpuState *cpu,uint32 pc24) {
   }
   return 0;
 }
+uint32 SmSpriteColumnHook(CpuState *cpu,uint32 pc24) {
+  (void)pc24;
+  unsigned extra=SmActivityExtra();
+  if (extra && !cpu->m_flag && !cpu->x_flag)
+    cpu->A=SmActivitySpriteColumn(cpu_read16(cpu,0,(uint16)(cpu->D+0x14)),cpu_read16(cpu,cpu->DB,cpu->Y),cpu->A,extra);
+  return 0;
+}
 uint32 SmRoomEntityHook(CpuState *cpu,uint32 pc24) {
   unsigned pc=pc24&0x7fffff;
   if (pc==0x208fd4) {
     entity_phase=1;
-    if (!SmRoomsFilterActiveQueues(cpu->ram)) abort();
+    (void)SmRoomsFilterActiveQueues(cpu->ram); /* queues it does not understand stay the game's own */
   }
   else if (pc==0x068104) entity_phase=2;
   else if (pc==0x209168 || pc==0x20a391 || pc==0x068124) entity_phase=0;
@@ -106,11 +102,10 @@ uint32 SmRoomEnemyBlockHook(CpuState *cpu,uint32 pc24) {
   if (!SmConnectedRoomsEnabled()) return 0;
   bool horizontal=(pc24&65535)==0xc845;uint16_t original=cpu->X,index=original;
   int result=SmRoomsEnemyBlock(cpu->ram,cpu->ram,0,0,horizontal,&index);cpu->X=index;
-  if (result==-1) {
+  if (result<0) {
     if (index!=original) cpu->A=(uint16_t)SmShotWord(cpu->ram,0x10002+index);
     return 0;
   }
-  if (result<0) { fprintf(stderr,"[sm-rooms] native world actor reaction failed\n");abort(); }
   cpu->_flag_C=result!=0;cpu->_flag_N=(index&0x8000)!=0;cpu->_flag_Z=index==0;
   cpu->P=(uint8_t)((cpu->P&~0x83) | cpu->_flag_C | cpu->_flag_Z<<1 | cpu->_flag_N<<7);
   return (pc24&0xff0000u) | (horizontal ? 0xc858 : 0xc88c);
@@ -119,8 +114,8 @@ uint32 SmRoomEprojBlockHook(CpuState *cpu,uint32 pc24) {
   unsigned pc=pc24&65535;
   if (pc==0x8886 || pc==0x889e) {
     if (SmConnectedRoomsEnabled())
-      SmEprojBegin(cpu->ram,&cpu->X,pc==0x8886,active_eproj_tile,NULL,&eproj_loan);
-  } else if (SmEprojEnd(cpu->ram,&cpu->X,pc==0x889d,&eproj_loan)) {
+      SmEprojBegin(cpu->ram,&cpu->X,pc==0x8886,active_eproj_tile,NULL,SmRoomsEprojLoan());
+  } else if (SmEprojEnd(cpu->ram,&cpu->X,pc==0x889d,SmRoomsEprojLoan())) {
     cpu->_flag_N=(cpu->X&0x8000)!=0;cpu->_flag_Z=cpu->X==0;
     cpu->P=(uint8_t)((cpu->P&~0x82) | cpu->_flag_Z<<1 | cpu->_flag_N<<7);
   }
@@ -128,7 +123,7 @@ uint32 SmRoomEprojBlockHook(CpuState *cpu,uint32 pc24) {
 }
 uint32 SmRoomInsideDispatchHook(CpuState *cpu,uint32 pc24) {
   (void)pc24;
-  if (SmConnectedRoomsEnabled() && g_sm_video.seamless && SmRoomCollisionInside(cpu->ram)>=0)
+  if (SmSeamlessEnabled() && SmRoomCollisionInside(cpu->ram)>=0)
     cpu->X=0; /* native ordinary-air reaction: no foreign PLM/script execution */
   return 0;
 }
@@ -153,11 +148,7 @@ uint32 SmRoomShotBlockHook(CpuState *cpu,uint32 pc24) {
   uint16_t index=cpu->X;
   int result=SmRoomsShotBlock(cpu->ram,horizontal,&index);
   cpu->X=index;
-  if (result==-1) return 0;
-  if (result<0) {
-    fprintf(stderr,"[sm-rooms] native world projectile reaction failed at $%06X\n",(unsigned)pc24);
-    abort();
-  }
+  if (result<0) return 0;
   /* Match the native PLX/RTS result. Every caller consumes carry and the
    * native span counters, then overwrites A before using it again. */
   cpu->_flag_C=result!=0; cpu->_flag_N=(index&0x8000)!=0; cpu->_flag_Z=index==0;

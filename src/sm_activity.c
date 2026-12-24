@@ -1,9 +1,18 @@
 #include "sm_activity.h"
+#include "sm_host_units.h"
+#include "sm_room_art.h"
 #include <stddef.h>
 #include <string.h>
 
 static unsigned simulation_extra;
-unsigned SmActivityExtra(void) { return simulation_extra; }
+/* The extra activity is a feature unit (sm_host_units.h): its viewport hooks
+ * must be live on the loaded image. While the unit is off the simulation runs
+ * with no extra margin; the requested width is kept, so the unit comes back
+ * by itself when its checks hold again. */
+unsigned SmActivityRequestedExtra(void) { return simulation_extra; }
+unsigned SmActivityExtra(void) {
+  return simulation_extra && SmHostUnitLive(SM_HOST_ACTIVITY) ? simulation_extra : 0;
+}
 bool SmActivityExtraValid(unsigned extra) { return extra <= SM_ACTIVITY_EXTRA_MAX; }
 void SmActivityRestore(unsigned extra) { simulation_extra = extra; }
 
@@ -17,6 +26,13 @@ bool SmActivityEnemyHorizontalVisible(const uint8_t *ram,unsigned index,unsigned
   if (!ram || index>=2048 || (index&63) || !SmActivityExtraValid(extra)) return false;
   unsigned at=0xf78+index,x=word(ram,at+2),camera=word(ram,0x911),radius=normal ? word(ram,at+10) : 0;
   return (int16_t)(radius+x-camera+extra)>=0 && (int16_t)(radius+camera+256+extra-x)>=0;
+}
+
+uint16_t SmActivitySpriteColumn(uint16_t origin,uint16_t offset,uint16_t column,unsigned extra) {
+  if (!extra) return column;
+  int x=(int16_t)origin+((offset&511)^256)-256;
+  /* The widest view shows columns -214 to 469; sprites are 16 wide. */
+  return x>=-256 && x<512-16 ? column : (uint16_t)((column&~511u)|(512-128));
 }
 
 void SmActivityRebaseProjectiles(uint8_t ram[0x20000], int x, int y) {
@@ -40,11 +56,16 @@ void SmActivityRebaseProjectiles(uint8_t ram[0x20000], int x, int y) {
 }
 
 bool SmActivityFilterQueues(uint8_t *ram,uint32_t simulation,uint32_t interaction) {
+  /* Both lists are checked before either is written. */
+  for (unsigned list=0; list<2; ++list)
+    for (unsigned i=0; i<32; ++i) {
+      unsigned index=word(ram,(list ? 0x17ec : 0x17ac)+2*i);if (index==65535) break;
+      if (index>=2048 || (index&63)) return false;
+    }
   for (unsigned list=0; list<2; ++list) {
     unsigned base=list ? 0x17ec : 0x17ac,count=0;uint32_t mask=list ? interaction : simulation;
     for (unsigned i=0; i<32; ++i) {
       unsigned index=word(ram,base+2*i);if (index==65535) break;
-      if (index>=2048 || (index&63)) return false;
       if (mask&(1u<<(index/64))) { put(ram,base+2*count,index);++count; }
     }
     put(ram,base+2*count,65535);put(ram,list ? 0x17a6 : 0x17a4,count*2);
@@ -73,7 +94,7 @@ bool SmActivityAugmentQueues(uint8_t *ram, unsigned extra) {
     /* Keep wall pirates in the Climb moving during short vertical camera
      * reversals. Bound the extra region to one jump on either side and
      * leave the ordinary horizontal activation and contact filters intact. */
-    int lead=word(ram,0x79b)==0x96ba && id==0xf353 ? 96 : 0;
+    int lead=id==0xf353 && SmRoomIs(word(ram,0x79b),SM_ROLE_WALL_PIRATES) ? 96 : 0;
     if ((int16_t)(radius + x - camera_x + extra) >= 0 &&
         (int16_t)(radius + camera_x + 256 + extra - x) >= 0 &&
         (int16_t)(y + 8 + lead - camera_y) >= 0 &&

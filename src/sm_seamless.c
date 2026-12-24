@@ -2,6 +2,7 @@
 #include "sm_rooms.h"
 #include "sm_room_preview.h"
 #include "sm_door.h"
+#include "sm_room_art.h"
 #include "sm_activity.h"
 #include "mods/sm_item_pickup_plugin.h"
 #include "mods/sm_item_layout_plugin.h"
@@ -174,7 +175,16 @@ static bool open_entrance(EntryBus *b,const uint8_t *definition) {
   put(0xdde,(int)index);
   return ok && entry_call(b,0x8485b4,3);
 }
-bool SmSeamlessDoor(uint32_t *inputs) {
+/* Every way out of here that is not a completed crossing leaves the door to
+ * the game's own transition: game state 9 with this door is exactly what the
+ * original sets when the body touches it. It is said once per passage, and
+ * the passage is not tried again while the transition runs. */
+static uint16_t native_door;
+static void leave_native(unsigned door,unsigned room,const char *why) {
+  native_door=(uint16_t)door;
+  fprintf(stderr,"[sm-seamless] native transition for %04X via %04X: %s\n",room,door,why);
+}
+void SmSeamlessDoor(uint32_t *inputs) {
   SmRoomPlacement p;
   uint16_t crossed_door=0;
   if (SmRoomsUpwardDoorCarry(g_ram)) {
@@ -193,22 +203,31 @@ bool SmSeamlessDoor(uint32_t *inputs) {
   }
   bool crossing=word(g_ram+0x998)==8 && SmRoomsCrossing(g_ram,&crossed_door,&p);
   if (crossing) { put(0x78d,crossed_door); put(0x998,9); }
-  else if (word(g_ram+0x998)!=9 || !SmRoomsPlanarDoor((uint16_t)word(g_ram+0x78d),&p)) return true;
+  else if (word(g_ram+0x998)!=9) { native_door=0; return; }
   unsigned door=word(g_ram+0x78d);
+  if (!crossing) {
+    if (native_door==door) return;
+    if (!SmRoomsPlanarDoor((uint16_t)door,&p)) {
+      leave_native(door,word(RomPtr(0x830000u+door)),SmRoomsNativeReason((uint16_t)door));return;
+    }
+    if (SmRoomsDoorwayBlocked(g_ram,(uint16_t)door)) {
+      leave_native(door,p.room,"blocks stand in the doorway on the other side");return;
+    }
+  }
   const uint8_t *definition=RomPtr(0x830000u+door);
-  if ((definition[2]&0x80) || word(definition)!=p.room) return true;
+  if ((definition[2]&0x80) || word(definition)!=p.room) { leave_native(door,word(definition),"not an ordinary door");return; }
   unsigned arrival_phase=SmRoomsDoorPhase((uint16_t)door);
   bool upward_arrival=crossing && (definition[3]&3)==3 && SmDoorHasArrivalCap(definition[3]);
   bool defer_arrival=upward_arrival;
   EntryBus b={0}; b.bus=g_cpu;
-  b.cpu=interp816_init(&b,read_entry,write_entry); if (!b.cpu) return false;
+  b.cpu=interp816_init(&b,read_entry,write_entry); if (!b.cpu) { leave_native(door,p.room,"out of memory");return; }
   uint8_t *previous=malloc(0x20000); uint16_t *previous_vram=malloc(0x10000);
-  if (!previous || !previous_vram) { free(previous); free(previous_vram); interp816_free(b.cpu); return false; }
+  if (!previous || !previous_vram) { free(previous); free(previous_vram); interp816_free(b.cpu); leave_native(door,p.room,"out of memory");return; }
   memcpy(previous,g_ram,0x20000); memcpy(previous_vram,g_ppu->vram,0x10000);
   size_t backup_bytes=RtlSaveSnapshotToMemory(NULL,0);
   void *backup=backup_bytes && backup_bytes<=16*1024*1024 ? malloc(backup_bytes) : NULL;
   if (!backup || RtlSaveSnapshotToMemory(backup,backup_bytes)!=backup_bytes) {
-    free(backup); free(previous); free(previous_vram); interp816_free(b.cpu); return false;
+    free(backup); free(previous); free(previous_vram); interp816_free(b.cpu);leave_native(door,p.room,"no state to return to");return;
   }
   interp816_set_brk_hook_enabled(b.cpu,false);
   int sx=(int16_t)word(g_ram+0xaf6)-p.x, sy=(int16_t)word(g_ram+0xafa)-p.y;
@@ -219,6 +238,7 @@ bool SmSeamlessDoor(uint32_t *inputs) {
    * departing world view separately, preserving continuous presentation. */
   int cx=definition[6]*256,cy=definition[7]*256+((definition[3]&3)==3 ? 32 : 0);
   bool ok=true;
+  const char *why="a load routine did not finish";
   const struct { uint32_t pc; unsigned frame; } setup[]={
     {0x82ddf1,2},{0x82de12,2},{0x82de6f,2},{0x82def2,2},
     /* The native transition clears old HDMA objects before initializing the
@@ -234,19 +254,28 @@ bool SmSeamlessDoor(uint32_t *inputs) {
    * crossings and are finally written into Ridley's departure image. New
    * destination scripts retain authority to append their own transfers. */
   put(0x334,0);put(0x2d0,0);
-  for (unsigned i=0; ok && i<sizeof(setup)/sizeof(*setup); ++i)
+  for (unsigned i=0; ok && i<sizeof(setup)/sizeof(*setup); ++i) {
+    if (setup[i].pc==0xa08a1e) {
+      /* The game starts the creatures while its camera is still one screen
+       * outside the door ($80:AD30), and some look at which side that is. */
+      static const int outside[4][2]={{-256,0},{256,0},{0,-224},{0,256}};
+      put(0x911,definition[6]*256+outside[definition[3]&3][0]);
+      put(0x915,definition[7]*256+outside[definition[3]&3][1]);
+      put(0xaf6,sx);put(0xafa,sy);put(0xb10,sx);put(0xb14,sy);
+    }
     ok=entry_call(&b,setup[i].pc,setup[i].frame);
+  }
   if (ok) {
     /* Door entry scripts and boss setup have now run once, on actual entry.
      * Native coordinates remain bounded; the presentation camera is rebased
      * separately from the active room's safe tilemap/collision coordinates. */
     unsigned rx=word(g_ram+0xafe),ry=word(g_ram+0xb00);
-    if (rx>32 || ry>48) ok=false;
+    if (rx>32 || ry>48) { ok=false;why="the player has no ordinary body"; }
     if (crossing) {
       /* Ownership changes at the body center's actual door-plane crossing.
        * The surrounding native collision samples can still reach either
        * room; never move the body forward to clear an entrance trigger. */
-      if (sx<0 || sy<0 || sx>=p.width || sy>=p.height) ok=false;
+      if (sx<0 || sy<0 || sx>=p.width || sy>=p.height) { ok=false;why="the player is outside the room"; }
       put(0xaf6,sx); put(0xafa,sy);
     } else {
       /* Explicit native-transition/debug entries retain their bounded setup. */
@@ -278,6 +307,7 @@ bool SmSeamlessDoor(uint32_t *inputs) {
   if (ok) {
     bool redraw=false;
     ok=SmRoomsHandoff(previous,previous_vram,g_ram,g_ppu->vram,&p,definition[3]&3,defer_arrival,&redraw);
+    if (!ok) why=SmRoomsHandoffProblem();
     /* Promotion can restore a resident hatch, so defer its closure only
      * after that state becomes active. */
     if (ok && defer_arrival) { ok=open_entrance(&b,definition);redraw=true; }
@@ -313,7 +343,7 @@ bool SmSeamlessDoor(uint32_t *inputs) {
       put(0x590,17*4);
     }
     ok=entry_call(&b,0xa0884d,3) && entry_call(&b,0x82dfc7,2);
-    if (ok && word(g_ram+0x79b)==0xdf45 && word(g_ram+0x7df)==0xe51f &&
+    if (ok && SmRoomIs(word(g_ram+0x79b),SM_ROLE_CERES_SHAFT) && word(g_ram+0x7df)==0xe51f &&
         (g_ram[0x56]&7)==7 && word(g_ram+0x783)) {
       /* A native transition processes this scenic HDMA setup before its
        * first gameplay raster. Its initial D949 instruction selects Mode1;
@@ -343,8 +373,9 @@ bool SmSeamlessDoor(uint32_t *inputs) {
      * complete machine, including devices and native saves, before allowing
      * the normal door scheduler to execute that connection. Never retry a
      * partly installed room at the following frame boundary. */
-    fprintf(stderr,"[sm-seamless] restoring native transition for %04X via %04X\n",p.room,door);
-    ok=RtlLoadSnapshotFromMemory(backup,backup_bytes)!=0;
+    leave_native(door,p.room,why);
+    if (!RtlLoadSnapshotFromMemory(backup,backup_bytes))
+      fprintf(stderr,"[sm-seamless] the state before the crossing could not be restored\n");
   }
-  free(backup); free(previous); free(previous_vram); interp816_free(b.cpu); return ok;
+  free(backup); free(previous); free(previous_vram); interp816_free(b.cpu);
 }

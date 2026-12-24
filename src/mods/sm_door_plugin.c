@@ -114,13 +114,19 @@ static void SmDoorActivate(void) {
   g_step_h = 8;
   g_step_down = max ? 14 : 8;
   g_step_up = 8;
-  size_t applied = 0, count = sizeof(kSites) / sizeof(kSites[0]);
-  for (size_t i = 0; i < count; ++i)
-    applied += snes_mod_operand_set(kSites[i].addr, max ? kSites[i].max : kSites[i].x2);
+  enum { kCount = sizeof(kSites) / sizeof(kSites[0]) };
+  uint32_t sites[kCount];
+  uint16_t values[kCount];
+  size_t count = kCount;
+  for (size_t i = 0; i < count; ++i) {
+    sites[i] = kSites[i].addr;
+    values[i] = max ? kSites[i].max : kSites[i].x2;
+  }
   static const uint32_t kHooks[] = {0x82DE64, 0x82E3E5};
-  size_t hooks = SmModArmHooks("doors", kHooks, 2);
-  fprintf(stderr, "[mods] doors %s: %zu/%zu sites, %zu/2 hooks\n",
-          speed, applied, count, hooks);
+  SmModUnit unit = {.name = "doors", .hooks = kHooks, .hook_count = 2,
+                    .operands = sites, .values = values, .operand_count = count};
+  SmModArmUnit(&unit);
+  SmModSummary("doors", "%s", speed);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_door_plugin) {

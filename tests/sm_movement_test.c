@@ -36,7 +36,9 @@ bool SmModOptionBool(const char *pkg,const char *feature,const char *option,bool
 const char *SmModOption(SmModValue *out,const char *pkg,const char *feature,const char *option,const char *fallback) {
   (void)pkg;(void)feature;(void)option; snprintf(out->text,sizeof(out->text),"%s",fallback); return out->text;
 }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name; assert(pcs && n); return n; }
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name; assert(pcs && n); return n; }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 bool SmModOverlayRegister(SmModOverlayDraw draw) { (void)draw; return true; }
 static void Activate(const char *id) {
   for (size_t i=0;i<count;i++) if (!strcmp(plugins[i].id,id)) { plugins[i].fn(); return; }

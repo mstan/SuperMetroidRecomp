@@ -20,9 +20,11 @@ int snes_mod_register_activation_plugin(const char *id, SNESModActivationCallbac
   return 1;
 }
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) { reset = fn; return 1; }
-size_t SmModArmHooks(const char *name, const uint32_t *pcs, size_t n) {
+static size_t TestArmHooks(const char *name, const uint32_t *pcs, size_t n) {
   (void)name; assert(n == 5 && pcs[4] == 0xA9DC5F); return n;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 uint16_t SmModReadRom16(uint32_t pc) {
   assert(pc >= 0xA9F8A6 && pc < 0xA9F8C6 && !(pc & 1));
   return palette[(pc - 0xA9F8A6) / 2];

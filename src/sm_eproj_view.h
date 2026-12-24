@@ -31,6 +31,17 @@ static inline bool SmEprojSample(const uint8_t *ram,bool horizontal,int *x,int *
   }
   return true;
 }
+/* A temporary cell at (0,0) keeps native slope and half-block geometry in
+ * the same coordinate system. Restored before the cartridge's RTS, and at a
+ * frame boundary that falls inside this bounded, read-only reaction. */
+static inline void SmEprojLend(uint8_t *ram,uint16_t tile,uint8_t bts,const SmEprojLoan *loan) {
+  SmShotPut(ram,0x10002,tile);ram[0x16402]=bts;
+  SmShotPut(ram,0x1a4b+loan->slot,(int16_t)SmShotWord(ram,0x1a4b+loan->slot)-loan->dx);
+  SmShotPut(ram,0x1a93+loan->slot,(int16_t)SmShotWord(ram,0x1a93+loan->slot)-loan->dy);
+  int delta=loan->horizontal ? loan->dx : loan->dy;
+  SmShotPut(ram,0x18,(int16_t)SmShotWord(ram,0x18)-delta);
+  SmShotPut(ram,0x22,(int16_t)SmShotWord(ram,0x22)-delta);
+}
 static inline bool SmEprojBegin(uint8_t *ram,uint16_t *index,bool horizontal,
     SmEprojQuery query,void *context,SmEprojLoan *loan) {
   int x,y;SmEprojTile target;
@@ -40,15 +51,7 @@ static inline bool SmEprojBegin(uint8_t *ram,uint16_t *index,bool horizontal,
   *loan=(SmEprojLoan){.active=true,.horizontal=horizontal,.index=*index,
       .slot=(uint16_t)SmShotWord(ram,0x1991),.tile=(uint16_t)SmShotWord(ram,0x10002),
       .bts=ram[0x16402],.dx=target.x*16,.dy=target.y*16};
-  /* A temporary cell at (0,0) keeps native slope and half-block geometry in
-   * the same coordinate system. No other actor or game tick runs in this
-   * bounded, read-only reaction; restore it before the cartridge's RTS. */
-  SmShotPut(ram,0x10002,target.tile);ram[0x16402]=target.bts;
-  SmShotPut(ram,0x1a4b+loan->slot,(int16_t)SmShotWord(ram,0x1a4b+loan->slot)-loan->dx);
-  SmShotPut(ram,0x1a93+loan->slot,(int16_t)SmShotWord(ram,0x1a93+loan->slot)-loan->dy);
-  int delta=horizontal ? loan->dx : loan->dy;
-  SmShotPut(ram,0x18,(int16_t)SmShotWord(ram,0x18)-delta);
-  SmShotPut(ram,0x22,(int16_t)SmShotWord(ram,0x22)-delta);
+  SmEprojLend(ram,target.tile,target.bts,loan);
   *index=0;
   return true;
 }

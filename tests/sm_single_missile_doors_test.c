@@ -8,9 +8,11 @@
 int snes_mod_register_activation_plugin(const char *id, SNESModActivationCallback cb) {
   (void)id; (void)cb; return 1;
 }
-size_t SmModArmHooks(const char *name, const uint32_t *pcs, size_t count) {
+static size_t TestArmHooks(const char *name, const uint32_t *pcs, size_t count) {
   (void)name; assert(count == 1 && pcs[0] == 0x84bd50); return count;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 #include "../src/mods/sm_single_missile_doors_plugin.c"
 
 static uint8_t ram[0x20000], before[0x20000];

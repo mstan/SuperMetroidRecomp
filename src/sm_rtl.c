@@ -5,6 +5,7 @@
 #include "sm_activity.h"
 #include "sm_rooms.h"
 #include "sm_direct_missile.h"
+#include "sm_content.h"
 #include "mods/sm_return_to_title_plugin.h"
 #include "variables.h"
 #include "common_cpu_infra.h"
@@ -116,12 +117,17 @@ void SmHardwareReset(void) {
   SmDirectMissileReset();
 }
 
+/* Each executable's snapshots are its own (sm_content.h): a state never
+ * loads in the other one. */
 const char *SmSnapshotIdentity(void) {
+  static char id[48];
+  if (!id[0])
 #ifdef SNESRECOMP_SNAPSHOT_ID
-  return "sm2-" SNESRECOMP_SNAPSHOT_ID;
+    snprintf(id, sizeof(id), "%s%s", g_sm_content.snapshot_prefix, SNESRECOMP_SNAPSHOT_ID);
 #else
-  return "sm2-development";
+    snprintf(id, sizeof(id), "%sdevelopment", g_sm_content.snapshot_prefix);
 #endif
+  return id;
 }
 
 static bool pause_options_state_valid(uint32_t state) {
@@ -519,6 +525,11 @@ void SmDrawPpuFrame(void) {
                          g_snes->hIrqEnabled ? 1 : 0, probe_armed);
 
   const bool capture = PpuPixelsRequested();
+  /* Renderer line capture follows the presented settings: with the custom
+   * renderer unit off nothing claims PPU lines, so the stock field is drawn
+   * whole (SmVideoPresented). */
+  const SmVideoSettings presented = SmVideoPresented();
+  const bool renderer_lines = presented.enhanced || presented.fps_enabled;
   if (capture) SmRendererBeginHardwareRaster(g_ppu);
   for (int i = 0; i <= 224; i++) {
     /* HDMA runs during the H-blank preceding each visible scanline. The
@@ -538,14 +549,14 @@ void SmDrawPpuFrame(void) {
         probe_len += snprintf(probe_now + probe_len, sizeof(probe_now) - probe_len,
                               "%d,", i);
     }
-    if (capture && (g_sm_video.enhanced || g_sm_video.fps_enabled))
+    if (capture && renderer_lines)
       SmRendererCaptureLine(g_ppu, i);
     if (probe) {
       if (i == 10) probe_mode_hud = g_ppu->bgmode;
       if (i == 100) probe_mode_room = g_ppu->bgmode;
       if (i < 225) probe_modes[i] = g_ppu->bgmode;
     }
-    if (capture && (g_sm_video.enhanced || g_sm_video.fps_enabled) &&
+    if (capture && renderer_lines &&
         SmRendererClaimNativeLine(g_ppu, (unsigned)i))
       ppu_runLineState(g_ppu, i);
     else

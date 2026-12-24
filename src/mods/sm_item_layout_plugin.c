@@ -8,7 +8,8 @@
 #include "sm_mod_support.h"
 #include "sm_item_layout_plugin.h"
 
-static bool swap_enabled;
+/* Live states of the two units sharing the hook (sm_mod_support.h). */
+static bool swap_enabled, continuity_live;
 static unsigned Word(const CpuState *cpu, unsigned at) {
   return cpu->ram[at] | cpu->ram[at + 1] << 8;
 }
@@ -19,7 +20,7 @@ static unsigned Word(const CpuState *cpu, unsigned at) {
 uint32 SmItemLayoutHeaderHook(CpuState *cpu, uint32 pc) {
   (void)pc;
   unsigned slot = cpu->Y, header = cpu->A;
-  if (cpu->m_flag || cpu->x_flag || slot >= 0x50 || (slot & 1)) return 0;
+  if (!continuity_live || cpu->m_flag || cpu->x_flag || slot >= 0x50 || (slot & 1)) return 0;
   bool spring = header == 0xef03 || header == 0xef57 || header == 0xefab;
   bool xray = header == 0xef0f || header == 0xef63 || header == 0xefb7;
   if (!spring && !xray) return 0;
@@ -51,12 +52,26 @@ void SmItemLayoutEntry(Interp816 *c, uint8_t ram[0x20000]) {
   c->a=cpu.A;
 }
 
-void SmItemLayoutReset(void) {
-  swap_enabled = false;
-  static const uint32_t hooks[] = {0x8484ad};
-  SmModArmHooks("item-layout save continuity", hooks, 1);
+/* Both units recognise the Spring Ball / X-ray item PLM headers (three
+ * variants each, $84:EF03-$EFBA) and the two room PLM entries named above. */
+static const uint32_t kHooks[] = {0x8484ad};
+static const SnesModDataRange kItemData[] = {
+  {0x84EF03, 4}, {0x84EF0F, 4}, {0x84EF57, 4}, {0x84EF63, 4}, {0x84EFAB, 4}, {0x84EFB7, 4},
+  {0x8FC6E5, 6}, {0x8F8876, 6},
+};
+static void ArmLayoutUnit(const char *name, bool *live) {
+  SmModUnit unit = {.name = name, .hooks = kHooks, .hook_count = 1,
+      .data = kItemData, .data_count = sizeof(kItemData) / sizeof(kItemData[0]), .live = live};
+  SmModArmUnit(&unit);
 }
-static void activate(void) { swap_enabled = true; }
+/* Continuity serves saves started with the swap, also after the player turned
+ * it off -- where this executable has the swap at all. */
+void SmItemLayoutReset(void) {
+  swap_enabled = continuity_live = false;
+  if (snes_mod_runtime_builtin_offered_c("super-metroid.balance-fixes", "swap-spring-xray"))
+    ArmLayoutUnit("item-layout save continuity", &continuity_live);
+}
+static void activate(void) { ArmLayoutUnit("swap-spring-xray", &swap_enabled); }
 SNES_MOD_CONSTRUCTOR(sm_register_item_layout) {
   snes_mod_register_activation_plugin("super-metroid.balance-fixes.swap-spring-xray", activate);
 }

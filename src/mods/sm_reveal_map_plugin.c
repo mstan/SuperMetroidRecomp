@@ -40,19 +40,13 @@ static void SmRevealMapActivate(void) {
   SmModValue secrets;
   bool all = !strcmp(SmModOption(&secrets, "super-metroid.map-hud", "reveal-map",
                                  "secrets", "hidden"), "shown");
-  int armed = snes_mod_hook_arm(0x8085B1, true) + snes_mod_hook_arm(0x82947F, true);
-  if (all) armed += snes_mod_hook_arm(0x8294EF, true);
-  fprintf(stderr, "[mods] reveal map (secret rooms %s): %d hooks\n", all ? "shown" : "hidden", armed);
-}
-
-static void SmRevealMapReset(void) {
-  snes_mod_hook_arm(0x8085B1, false);
-  snes_mod_hook_arm(0x82947F, false);
-  snes_mod_hook_arm(0x8294EF, false);
+  static const uint32_t kHooks[] = {0x8085B1, 0x82947F, 0x8294EF};
+  size_t count = all ? 3 : 2;
+  SmModArmHooksLive("reveal-map", kHooks, count, NULL);
+  SmModSummary("reveal-map", "secret rooms %s", all ? "shown" : "hidden");
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_reveal_map_plugin) {
-  snes_mod_register_reset_callback(SmRevealMapReset);
   snes_mod_register_activation_plugin("super-metroid.map-hud.reveal-map",
                                       SmRevealMapActivate);
 }

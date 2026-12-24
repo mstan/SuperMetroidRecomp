@@ -172,8 +172,12 @@ int main(void) {
   assert(SmWorldLoad(&world,Read,NULL));
   const SmWorldRoom *escape=SmWorldFindRoom(&world,0xdd58);
   assert(escape && world.doors[escape->first_door+1].block_x==0 && world.doors[escape->first_door+1].block_y==6);
-  Byte(0xa9b338,16); assert(!SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"escape door block"));
-  Byte(0xa9b338,6); Byte(0xa9b333,0); assert(!SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"escape door spawn"));
+  assert(!world.dropped && !world.error[0]);
+  /* A room that cannot be read is left out by itself, with its doors. */
+  Byte(0xa9b338,16); assert(SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"$DD58 (escape door block"));
+  assert(world.dropped==1 && !SmWorldFindRoom(&world,0xdd58) && world.room_count==2);
+  Byte(0xa9b338,6); Byte(0xa9b333,0); assert(SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"escape door spawn"));
+  assert(world.dropped==1 && !SmWorldFindRoom(&world,0xdd58));
   /* The disconnected Ceres component extends beyond $E000 and has no map.
    * Its geometry/doors must still be available without indexing map area 6. */
   Fixture(); Header(0x8fdf45,6,12,13,0xdf80); Header(0x8fe021,6,13,13,0xe060);
@@ -224,8 +228,53 @@ int main(void) {
   assert(world.doors[0].reciprocal && world.doors[1].reciprocal);
   assert(!Read(NULL,0x839004) && !Read(NULL,0x839005) && !Read(NULL,0x839010) && !Read(NULL,0x839011));
   Fixture();
-  Word(0x8f9203,0xffff); assert(!SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"selector"));
+  assert(SmWorldLoad(&world,Read,NULL) && world.room_count==2 && !world.dropped);
+  uint16_t second=world.rooms[1].header; unsigned doors=world.rooms[1].door_count, states=0;
+  for (unsigned i=0; i<world.state_count; ++i) states+=world.state_rooms[i]==second;
+  assert(doors && states);
+  /* An unknown state selector in the first room: the second stays, complete,
+   * and every remaining index points into the compacted tables. */
+  Word(0x8f9203,0xffff); assert(SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"$91F8 (") && strstr(world.error,"selector"));
+  assert(world.dropped==1 && world.room_count==1 && world.rooms[0].header==second);
+  assert(world.rooms[0].first_door==0 && world.rooms[0].door_count==doors && world.door_count==doors && world.state_count==states);
+  for (unsigned i=0; i<world.door_count; ++i) assert(world.doors[i].source==second && !world.doors[i].reciprocal);
+  for (unsigned i=0; i<world.marker_count; ++i) assert(world.markers[i].room==second);
+  for (unsigned i=0; i<2048; ++i) assert(world.room_at[0][i]<=world.room_count);
+  /* A title's own list drops a room without a word. */
+  const uint16_t skip[]={0x91f8};
+  SmWorldProfile profile=kSmWorldOriginal; profile.skip=skip; profile.skip_count=1;
+  SmWorldSetProfile(&profile);
+  assert(SmWorldLoad(&world,Read,NULL) && !world.dropped && !world.error[0] && world.room_count==1);
+  Fixture(); assert(SmWorldLoad(&world,Read,NULL) && !world.dropped && world.room_count==1);
+  /* Its door headers end where it says; the original's are the default. */
+  profile=kSmWorldOriginal; profile.door_end=0x900c; SmWorldSetProfile(&profile);
+  assert(!SmWorldDoorHeader(0x900c) && SmWorldDoorHeader(0x900b));
+  /* The second room's only header is past the end: its level's door block has
+   * no door and leads nowhere. Both rooms stay; the first keeps its door, and
+   * nothing leads back to it. */
+  assert(SmWorldLoad(&world,Read,NULL) && world.room_count==2 && world.door_count==1);
+  assert(world.rooms[0].header==0x91f8 && !world.dropped && !world.error[0]);
+  assert(world.rooms[0].door_count==1 && world.doors[0].block_x>=0 && !world.doors[0].reciprocal);
+  assert(world.rooms[1].door_count==0);
+  SmWorldRange layout_ranges[SM_WORLD_LAYOUT_RANGES]; SmWorldLayoutRanges(layout_ranges);
+  assert(layout_ranges[1].pc24==0x8388fc && layout_ranges[1].length==0x900c-0x88fc);
+  SmWorldSetProfile(NULL); assert(SmWorldProfileNow()==&kSmWorldOriginal && SmWorldDoorHeader(0x900c));
+  SmWorldLayoutRanges(layout_ranges);
+  assert(layout_ranges[0].pc24==0x8f9000 && layout_ranges[0].length==0x5200 && layout_ranges[1].length==0x23f4);
   Fixture(); Byte(0xc0fffe,0x80); /* invalid absolute copy before any output */
-  assert(!SmWorldLoad(&world,Read,NULL)); assert(strstr(world.error,"compressed level"));
+  assert(!SmWorldLoad(&world,Read,NULL) || world.dropped); assert(strstr(world.error,"compressed level"));
+  /* The shared tiles are where the loaders' operands say. */
+  uint32_t blocks=0,tiles=0;
+  Fixture(); assert(!SmWorldCommonTiles(Read,NULL,&blocks,&tiles));
+  for (unsigned i=0; i<3; ++i) {
+    static const uint32_t site[]={0x82e795,0x82e83b,0x82eaeb};
+    static const uint8_t code[]={0xa9,0,0xb9,0x85,0x48,0xa9,0x9d,0xa0,0x85,0x47};
+    for (unsigned j=0; j<10; ++j) Byte(site[i]+j,code[j]);
+  }
+  Word(0x82e79b,0x8000);
+  assert(SmWorldCommonTiles(Read,NULL,&blocks,&tiles) && blocks==0xb9a09d && tiles==0xb98000);
+  Byte(0x82e83d,0xeb); assert(!SmWorldCommonTiles(Read,NULL,&blocks,&tiles)); /* the loaders disagree */
+  Byte(0x82eaed,0xeb); assert(SmWorldCommonTiles(Read,NULL,&blocks,&tiles) && blocks==0xeba09d);
+  Byte(0x82e83e,0x8d); assert(!SmWorldCommonTiles(Read,NULL,&blocks,&tiles)); /* other code there */
   puts("read-only world model boundaries passed"); return 0;
 }

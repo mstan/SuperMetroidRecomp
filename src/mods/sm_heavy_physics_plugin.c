@@ -181,10 +181,11 @@ static void SmHeavyPhysicsActivate(void) {
     0x90BFFB, 0x90C06D, 0x91840F,
   };
   size_t count = sizeof(hooks) / sizeof(hooks[0]);
-  size_t armed = SmModArmHooks("heavy-physics", hooks, count);
-  bool terminal = snes_mod_operand_set(0x90910F, 7);
-  fprintf(stderr, "[mods] heavy physics: %zu/%zu hooks, terminal speed %s\n",
-          armed, count, terminal ? "ok" : "FAILED");
+  static const uint32_t kTerminal[] = {0x90910F};
+  static const uint16_t kTerminalValue[] = {7};
+  SmModUnit unit = {.name = "heavy-physics", .hooks = hooks, .hook_count = count,
+                    .operands = kTerminal, .values = kTerminalValue, .operand_count = 1};
+  SmModArmUnit(&unit);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_heavy_physics_plugin) {

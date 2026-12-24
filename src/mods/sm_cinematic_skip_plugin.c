@@ -28,7 +28,7 @@
  *   screen follow unchanged. The next list step is made due immediately.
  */
 
-#include <stdio.h>
+#include <stdbool.h>
 
 #include "mod_hook.h"
 #include "mod_runtime.h"
@@ -50,6 +50,9 @@ enum {
   kCreditsLastStep = 0x1A03,
 };
 
+/* Each skip is one unit; its hook is not shared, so it only fires while live. */
+static bool g_intro_live, g_ceres_live, g_credits_live;
+
 /* ---- intro-skip ---- */
 static const uint16_t kIntroSkippable[] = {
   0xA391, /* CinematicFunc_Nothing */
@@ -63,7 +66,7 @@ static const uint16_t kIntroSkippable[] = {
 
 uint32 SmIntroSkipHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
-  if (RAM16(cpu, kGameState) != 0x1E || RAM16(cpu, kJapaneseText) ||
+  if (!g_intro_live || RAM16(cpu, kGameState) != 0x1E || RAM16(cpu, kJapaneseText) ||
       !(RAM16(cpu, kJoypad1New) & kButtonStart))
     return 0;
   uint16_t fn = RAM16(cpu, kCinematicFunction);
@@ -80,12 +83,17 @@ uint32 SmIntroSkipHook(CpuState *cpu, uint32 pc24) {
 
 static void SmIntroSkipActivate(void) {
   static const uint32_t kHooks[] = {0x8BA35B};
-  size_t n = SmModArmHooks("intro-skip", kHooks, 1);
-  fprintf(stderr, "[mods] intro skip: %zu/1 hooks\n", n);
+  /* The cinematic steps it compares with, and Func34 it jumps to. */
+  static const uint32_t kRoutines[] = {0x8BA391, 0x8BA390, 0x8BAEB8, 0x8BAF6C,
+                                       0x8BB0F2, 0x8BB123, 0x8BB1DA, 0x8BB72F};
+  SmModUnit unit = {.name = "intro-skip", .hooks = kHooks, .hook_count = 1,
+      .routines = kRoutines, .routine_count = 8, .live = &g_intro_live};
+  SmModArmUnit(&unit);
 }
 
 /* ---- ceres-skip ---- */
 uint32 SmCeresSkipHook(CpuState *cpu, uint32 pc24) {
+  if (!g_ceres_live) return 0;
   uint16_t loading = RAM16(cpu, kLoadingGameState);
   if (loading != 0x00 && loading != 0x1F) return 0;
   Put16(cpu, kAreaIndex, 0);
@@ -95,8 +103,7 @@ uint32 SmCeresSkipHook(CpuState *cpu, uint32 pc24) {
 
 static void SmCeresSkipActivate(void) {
   static const uint32_t kHooks[] = {0x82EEB7};
-  size_t n = SmModArmHooks("ceres-skip", kHooks, 1);
-  fprintf(stderr, "[mods] ceres skip: %zu/1 hooks\n", n);
+  SmModArmHooksLive("ceres-skip", kHooks, 1, &g_ceres_live);
 }
 
 /* ---- credits-skip ---- */
@@ -105,7 +112,7 @@ enum { kCreditsFirst = 0xD91B, kCreditsEnd = 0xDC97 };
 uint32 SmCreditsSkipHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
   uint16_t list = RAM16(cpu, kCreditsListPtr);
-  if (RAM16(cpu, kGameState) != 0x27 || !(RAM16(cpu, kTextGlow) & 0x8000) ||
+  if (!g_credits_live || RAM16(cpu, kGameState) != 0x27 || !(RAM16(cpu, kTextGlow) & 0x8000) ||
       list < kCreditsFirst || list >= kCreditsEnd ||
       !(RAM16(cpu, kJoypad1New) & kButtonStart))
     return 0;
@@ -126,8 +133,15 @@ uint32 SmCreditsSkipHook(CpuState *cpu, uint32 pc24) {
 
 static void SmCreditsSkipActivate(void) {
   static const uint32_t kHooks[] = {0x8BD443};
-  size_t n = SmModArmHooks("credits-skip", kHooks, 1);
-  fprintf(stderr, "[mods] credits skip: %zu/1 hooks\n", n);
+  /* The credits instruction list it jumps to the end of ($8C:D91B-$DC98),
+   * and the ending routines whose blank fill ($007F into the same BG map)
+   * the skip mirrors: CinematicFunction_Intro_Func135/141/147. */
+  static const SnesModDataRange kList[] = {{0x8CD91B, 0xDC99 - 0xD91B}};
+  static const uint32_t kBlankFill[] = {0x8BE293, 0x8BE48A, 0x8BE780};
+  SmModUnit unit = {.name = "credits-skip", .hooks = kHooks, .hook_count = 1,
+      .routines = kBlankFill, .routine_count = 3,
+      .data = kList, .data_count = 1, .live = &g_credits_live};
+  SmModArmUnit(&unit);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_cinematic_skip_plugins) {

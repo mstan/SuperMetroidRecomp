@@ -60,7 +60,8 @@ RecompReturn HleSmDetermineWhichEnemiesToProcess(CpuState *cpu) {
     sm_prologue_cycles(cpu, 3);
     cpu_write8(cpu, 0, cpu->S, cpu->DB); --cpu->S;
     RecompReturn result=sm_native_tail(cpu, body, entry, entry_s, hrv, 3);
-    if (result==RECOMP_RETURN_NORMAL && !SmRoomsFilterActiveQueues(g_ram)) abort();
+    /* Queues the filter does not understand stay the game's own. */
+    if (result==RECOMP_RETURN_NORMAL) (void)SmRoomsFilterActiveQueues(g_ram);
     return result;
   }
   RecompReturn result = interp_tier_run_call_frame(cpu, entry, entry, 3, NULL);
@@ -71,7 +72,7 @@ RecompReturn HleSmDetermineWhichEnemiesToProcess(CpuState *cpu) {
     warned = true;
   }
 #endif
-  if (result==RECOMP_RETURN_NORMAL && !SmRoomsFilterActiveQueues(g_ram)) abort();
+  if (result==RECOMP_RETURN_NORMAL) (void)SmRoomsFilterActiveQueues(g_ram);
   return result;
 }
 /* The native scanner owns Root-first ordering and grapple reactions. A real
@@ -79,14 +80,13 @@ RecompReturn HleSmDetermineWhichEnemiesToProcess(CpuState *cpu) {
  * Bank 9B receives the native A/$12 pair;
  * owning-pool EnemyMain consumes the selected enemy's handler bit. */
 RecompReturn HleSmGrappleBeamCollEnemy(CpuState *cpu) {
-  if (!SmRoomsFilterActiveQueues(g_ram)) abort();
+  (void)SmRoomsFilterActiveQueues(g_ram);
   uint32 entry=((uint32)cpu->PB<<16)|0x9e9au;
   RecompReturn result=interp_tier_run_call_frame(cpu,entry,entry,3,NULL);
   if (result==RECOMP_RETURN_NORMAL && !cpu->m_flag && !cpu->x_flag &&
       !cpu_read16(cpu,0,0x12)) {
     uint16 response=cpu->A,definition=0;uint8 flags=(uint8)(cpu->P&0x41);
-    if (!SmRoomsGrapple(g_ram,&response,&definition,&flags)) abort();
-    if (definition) {
+    if (SmRoomsGrapple(g_ram,&response,&definition,&flags) && definition) {
       cpu->A=response;cpu_write16(cpu,0,0x12,definition);
       cpu->_flag_C=(flags&1)!=0;cpu->_flag_V=(flags&0x40)!=0;
       cpu->P=(uint8)((cpu->P&~0x41)|flags);
@@ -97,11 +97,10 @@ RecompReturn HleSmGrappleBeamCollEnemy(CpuState *cpu) {
 RecompReturn HleSmBlockReactGrapple(CpuState *cpu) {
   SmGrappleResult native={cpu->A,cpu->X,cpu->Y,cpu->P};
   int result=SmRoomsGrappleBlock(g_ram,&native);
-  if (result==-1) {
+  if (result<0) {
     uint32 entry=((uint32)cpu->PB<<16)|0xa91fu;
     return interp_tier_run_call_frame(cpu,entry,entry,3,NULL);
   }
-  if (result<0) { fprintf(stderr,"[sm-rooms] native grapple terrain reaction failed\n");abort(); }
   cpu->A=native.a;cpu->X=native.x;cpu->Y=native.y;
   cpu->_flag_C=(native.flags&1)!=0;cpu->_flag_Z=(native.flags&2)!=0;
   cpu->_flag_V=(native.flags&0x40)!=0;cpu->_flag_N=(native.flags&0x80)!=0;

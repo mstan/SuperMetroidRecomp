@@ -45,7 +45,10 @@ static void SmLowHealthAlarmActivate(void) {
   SmModValue value;
   alarm_muted=!strcmp(SmModOption(&value,"super-metroid.pacing","low-health-alarm","mode","short"),"muted");
   static const uint32_t hooks[]={0x90ea98,0x90ea9d,0x90ea92,0x90f339};
-  SmModArmHooks("low-health-alarm",hooks,4);
+  /* Brief mode keeps a countdown in the original warning word. */
+  static const SnesModRamRange state[]={{0x7E0A6A,0x7E0A6B}};
+  SmModUnit unit={.name="low-health-alarm",.hooks=hooks,.hook_count=4,.state=state,.state_count=1};
+  SmModArmUnit(&unit);
 }
 SNES_MOD_CONSTRUCTOR(sm_register_low_health_alarm) {
   snes_mod_register_activation_plugin("super-metroid.pacing.low-health-alarm",SmLowHealthAlarmActivate);

@@ -20,9 +20,11 @@ int snes_mod_register_activation_plugin(const char *id,SNESModActivationCallback
 }
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) { reset_quit=fn; return 1; }
 int snes_mod_register_input_transform(SNESModInputTransform fn) { input=fn; return 1; }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t count) {
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t count) {
   (void)name; assert(pcs && count); armed+=(unsigned)count; return count;
 }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 void SmPauseOptions_SetActive(bool active) { options_open=active; }
 static uint8_t ram[0x20000],copy[0x20000];
 static void Put(unsigned a,uint16_t v) { ram[a]=(uint8_t)v; ram[a+1]=(uint8_t)(v>>8); }
@@ -53,6 +55,10 @@ int main(void) {
   Put(0x998,4); assert(!input(0,&context)); SmQuitFileSelectReadyHook(&cpu,0x8289e5);
   assert(!SmQuitFileSelectState());
   Put(0x998,1); assert(!input(0,&context));
+  /* A snapshot taken mid-quit and restored while the unit is off brings the
+   * request back; the unit's unwind drops it (mod_group.h unwind_restored). */
+  SmQuitFileSelectRestore(saved); assert(SmQuitFileSelectState()==saved && sm_test_unwind_restored);
+  sm_test_unwind_restored(); assert(!SmQuitFileSelectState());
   /* Ending return is still independent and waits for the complete final pose. */
   activate_ending(); Put(0x998,0x27); Put(0x1f51,0xe7ba); Put(0x1997,0xffb1); Put(0x8f,0x1000);
   SmReturnToTitleHook(&cpu,0x8bd44f); assert(Get(0x1f51)==0xe7ba);

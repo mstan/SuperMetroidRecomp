@@ -20,7 +20,9 @@ expected_sha1   = da957f0d63d14cb441d215462904c4fa8519c613
 expected_sha256 = 12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72
 rom_size        = 3145728
 mapping         = lorom
-region          = JPN
+# Shown to the player only (which dump a refusal asks for, the launcher's
+# Region row). One dump covers both regions.
+region          = Japan, USA
 # What a mod package's [[target]] game_id must name to apply to this title
 # (snesrecomp/docs/MOD_PACKAGES.md). Stable across revisions on purpose.
 game_id         = supermetroid-jpn

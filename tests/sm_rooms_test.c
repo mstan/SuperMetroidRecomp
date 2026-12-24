@@ -337,7 +337,7 @@ static void neighbor_pickups(const uint8_t *rom) {
     for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,logic,true));
     const SmRoomImage *r=image(0x93aa);SmRoomPlacement entry=r->placement;
     memcpy(previous,active,sizeof(active));memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,false,NULL));
     put(0x998,8);put(0xaf6,40);put(0xafa,144);
     assert(SmRoomsFrame(active,true,213,logic,true));assert(root_door(1,6,1,false));
     for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,logic,true));
@@ -352,7 +352,7 @@ static void neighbor_pickups(const uint8_t *rom) {
     r=image(0x91f8);entry=r->placement;memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
     put(0x998,8);put(0xaf6,2250);put(0xb10,2250);put(0xafa,400);put(0xb14,400);
     put(0x9c2,100);put(0x9c4,500);put(0xd32,0xc4f0);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,false,NULL));
     if (mode==2) assert(root_door(142,22,0,true));
     /* Save at a completed frame boundary, with the drop still out of range. */
     assert(SmRoomsFrame(active,true,213,logic,true));assert(SmShotWord(active,0x9c2)==100);
@@ -382,7 +382,7 @@ static void world_actor_blocks(const uint8_t *rom) {
   for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,true,true));
   const SmRoomImage *r=image(0x93aa);SmRoomPlacement entry=r->placement;
   memcpy(previous,active,sizeof(active));memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
-  assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,NULL));
+  assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,false,NULL));
   put(0x998,8);put(0xaf6,40);put(0xafa,144);
   assert(SmRoomsFrame(active,true,213,true,true));assert(root_door(1,6,1,false));
   for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,true,true));
@@ -392,7 +392,7 @@ static void world_actor_blocks(const uint8_t *rom) {
   memcpy(previous,active,sizeof(active));memcpy(previous_vram,vram,sizeof(vram));
   r=image(0x91f8);entry=r->placement;memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
   put(0x998,8);put(0xaf6,2250);put(0xafa,400);
-  assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,NULL));assert(SmRoomsFrame(active,true,213,true,true));
+  assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,false,NULL));assert(SmRoomsFrame(active,true,213,true,true));
   assert(SmShotWord(image(0x93aa)->ram,0x10002+2*neighbor_block)==0xa123);
   unsigned index=31*64,alias=24*144+146;
   put(0xe54,(int)index);put(SM_ENEMY_POOL+index,0xe87f);put(0xf7a+index,2332);put(0xf7e +index,400);
@@ -517,7 +517,7 @@ static void resource_retention(const uint8_t *rom) {
     for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,logic,true));
     const SmRoomImage *r=image(0x93aa);SmRoomPlacement entry=r->placement;
     memcpy(previous,active,sizeof(active));memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,false,NULL));
     put(0x998,8);put(0xaf6,40);put(0xafa,139);
     assert(SmRoomsFrame(active,true,213,logic,true));assert(root_door(1,6,1,false));
     for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,logic,true));
@@ -532,7 +532,7 @@ static void resource_retention(const uint8_t *rom) {
     r=image(0x91f8);entry=r->placement;memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
     put(0x998,8);put(0xaf6,1800);put(0xb10,1800);put(0xafa,400);put(0xb14,400);
     put(0x911,1600);put(0x915,256);put(0x9c2,500);put(0x9c4,500);put(0x18a8,0);put(0x18aa,0);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,false,NULL));
     assert(SmRoomsFrame(active,true,213,logic,true));
     put(0x911,1600-SmRoomsScene()->camera_dx);
     assert(SmRoomsFrame(active,true,213,logic,true));
@@ -570,7 +570,7 @@ static void retained_projectile(const uint8_t *rom) {
     for (unsigned i=0; i<60; ++i) assert(SmRoomsFrame(active,true,213,logic,true));
     const SmRoomImage *r=image(0x93aa);SmRoomPlacement entry=r->placement;
     memcpy(previous,active,sizeof(active));memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,0,false,NULL));
     put(0x998,8);put(0xaf6,40);put(0xafa,139);put(0x9c2,500);put(0x9c4,500);put(0x18a8,0);put(0x18aa,0);
     assert(SmRoomsFrame(active,true,213,logic,true));
     assert(root_door(1,6,1,false));
@@ -589,7 +589,7 @@ static void retained_projectile(const uint8_t *rom) {
     memcpy(previous,active,sizeof(active));memcpy(previous_vram,vram,sizeof(vram));
     r=image(0x91f8);entry=r->placement;memcpy(active,r->ram,sizeof(active));image_vram(vram,r);
     put(0x998,8);put(0xaf6,2280);put(0xafa,400);put(0x9c2,500);put(0x9c4,500);put(0x18a8,0);put(0x18aa,0);
-    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,NULL));
+    assert(SmRoomsHandoff(previous,previous_vram,active,vram,&entry,1,false,NULL));
     assert(SmRoomsFrame(active,true,213,logic,true));r=image(0x93aa);
     size_t bound=SmRoomsStateBound();void *saved=malloc(bound),*end=malloc(bound),*again=malloc(bound);assert(saved && end && again);
     size_t bytes=SmRoomsSave(saved,bound);assert(bytes && SmRoomsValidate(saved,bytes));memcpy(checkpoint,active,sizeof(active));
@@ -646,7 +646,7 @@ static void upward_arrival(const uint8_t *rom,const char *path) {
     memcpy(active,arrival,sizeof(active));put(0xaf6,arrival_x);put(0xafa,arrival_y);put(0xb36,1);
     /* The seamless loader now leaves a real upward arrival open while the
      * feet cross; reproduce that native PLM operation in this owned ROM VM. */
-    assert(SmRoomsHandoff(previous,vram,active,vram,&destination,3,NULL));
+    assert(SmRoomsHandoff(previous,vram,active,vram,&destination,3,false,NULL));
     if (spore) assert(root_door(6,46,2,false));
     assert(SmRoomsFrame(active,true,43,logic!=0,true));
     if (spore && !SmRoomsUpwardDoorCarry(active)) {
@@ -788,14 +788,14 @@ int main(int argc,char **argv) {
       if (SmRoomsDoor(doors[i].definition,&destination)) { put(0x78d,doors[i].definition);found=true;break; }
     }
     assert(found);put(0x998,9);
-    assert(SmRoomsNativeFrame(active,native_vram,true) && SmRoomsFrame(active,true,213,true,false));
+    SmRoomsNativeFrame(active,native_vram,true);assert(SmRoomsFrame(active,true,213,true,false));
     assert(SmRoomsScene()->native && SmRoomSceneValid(SmRoomsScene()));
     size_t bound=SmRoomsStateBound();void *saved=malloc(bound),*again=malloc(bound);assert(saved && again);
     size_t bytes=SmRoomsSave(saved,bound);assert(bytes && SmRoomsValidate(saved,bytes));
     assert(!SmRoomsValidate(saved,bytes-1));
     assert(SmRoomsLoad(saved,bytes) && SmRoomsScene()->native);
     assert(SmRoomsSave(again,bound)==bytes && !memcmp(saved,again,bytes));
-    put(0x998,8);assert(SmRoomsNativeFrame(active,native_vram,true));
+    put(0x998,8);SmRoomsNativeFrame(active,native_vram,true);
     assert(SmRoomsFrame(active,true,213,true,false) && !SmRoomsScene()->native);
     free(saved);free(again);memcpy(active,original,sizeof(active));
     puts("native transition owns departing resources and restores them byte-exactly; truncated images rejected and gameplay releases the cache");

@@ -1,4 +1,5 @@
 #include "presentation_settings.h"
+#include "sm_content.h"
 #include "host_clock.h"
 #include "mod_provider_compose.h"
 #include <assert.h>
@@ -36,7 +37,8 @@ static void geometry(void) {
   assert(SmCalculateViewport(&s, 5120,1440).width == 682);
   assert(SmCalculateViewport(&s, INT_MAX,1).width == 682);
   assert(SmCalculateViewport(&s, 1,INT_MAX).width == 256);
-  assert(SmCalculateViewport(&s, 0,0).width == 256);
+  /* No drawable yet: the 16:9 view the simulation starts with. */
+  assert(SmCalculateViewport(&s, 0,0).width == 342);
   s.aspect = SM_ASPECT_16_9;
   SmRect r = SmDestination(SmCalculateViewport(&s, 800,600),800,600);
   assert(r.x == 0 && r.y == 75 && r.w == 800 && r.h == 450);
@@ -103,7 +105,7 @@ static void mods_and_persistence(const char *path) {
     assert(!strcmp(feature.source_url, index ? "https://github.com/mstan/SuperMetroidRecomp" : "https://github.com/RetroPortingToolKit/snesrecomp"));
     assert(!strcmp(package.source_url, feature.source_url));
     assert(package.enabled == (index == 3) && feature.enabled == (index == 3));
-    assert(feature.option_count == (index == 3 ? 0 : index == 2 ? 3 : index == 1 ? 1 : 2));
+    assert(feature.option_count == (index == 3 ? 0 : index == 1 ? 1 : 2));
     for (int option_index = 0; option_index < feature.option_count; ++option_index) {
       RecompLauncherCModOption option;
       assert(p->feature_option_get(p->ctx, package.id, feature.id, option_index, &option));
@@ -140,7 +142,8 @@ static void mods_and_persistence(const char *path) {
   assert(p->feature_enable(p->ctx,"sm-presentation-fps","presentation-fps",1));
   assert(p->feature_set_option(p->ctx,"sm-presentation-fps","presentation-fps","fps","165"));
   assert(p->feature_set_option(p->ctx,"sm-continuous-rooms","continuous-rooms","neighbor-logic","Off"));
-  assert(p->feature_set_option(p->ctx,"sm-continuous-rooms","continuous-rooms","transitions","Native"));
+  /* Room travel has no separate door setting: the rooms bring it. */
+  assert(!p->feature_set_option(p->ctx,"sm-continuous-rooms","continuous-rooms","transitions","Native"));
   assert(p->feature_set_option(p->ctx,"sm-continuous-rooms","continuous-rooms","door-fade","shadow"));
   assert(!p->feature_set_option(p->ctx,"sm-continuous-rooms","continuous-rooms","door-fade","invalid"));
   assert(p->feature_enable(p->ctx,"sm-continuous-rooms","continuous-rooms",0));
@@ -158,7 +161,7 @@ static void mods_and_persistence(const char *path) {
   assert(SmVideoLoad(&loaded,path));
   assert(loaded.enhanced && loaded.fps_enabled && loaded.fps==165);
   assert(loaded.aspect==SM_ASPECT_32_9 && !loaded.hud_anchored);
-  assert(!loaded.neighboring_logic && !loaded.seamless && !loaded.connected_rooms);
+  assert(!loaded.neighboring_logic && loaded.seamless && !loaded.connected_rooms);
   assert(loaded.door_presentation == SM_DOOR_PRESENT_SHADOW);
   assert(loaded.replay_recording);
   assert(p->feature_enable(p->ctx,"sm-widescreen","widescreen",0));
@@ -215,8 +218,40 @@ static void mods_and_persistence(const char *path) {
   }
   assert(!remove(path));
 }
+#if defined(SM_TEST_WIDESCREEN_ONLY)
+/* A title that offers widescreen and the recording switch: the settings of
+ * the other features do not exist, and each kept one still reaches its own
+ * value although it is no longer in the same place. */
+const SmContent g_sm_content = {.snapshot_prefix = "tst-", .offers = {.widescreen = true, .diagnostics = true}};
+static void widescreen_only(const char *path) {
+  SmVideoSettings s, loaded;
+  SmVideoDefaults(&s);
+  s.fps_enabled=s.connected_rooms=true;
+  SmPresentationLimit(&s);
+  assert(s.enhanced && s.hud_anchored && s.replay_recording);
+  assert(!s.fps_enabled && !s.connected_rooms && !s.seamless && !s.neighboring_logic);
+  const RecompLauncherCModProvider *p=PresentationProvider(&s,path);
+  assert(p->feature_count(p->ctx)==2);
+  RecompLauncherCModFeature f;
+  assert(p->feature_get(p->ctx,0,&f) && !strcmp(f.id,"widescreen") && f.enabled);
+  assert(p->feature_get(p->ctx,1,&f) && !strcmp(f.id,"replay-recording") && f.enabled);
+  assert(!p->feature_enable(p->ctx,"sm-presentation-fps","presentation-fps",1));
+  assert(!p->feature_enable(p->ctx,"sm-continuous-rooms","continuous-rooms",1));
+  assert(p->feature_enable(p->ctx,"sm-diagnostics","replay-recording",0));
+  assert(!s.replay_recording && !s.fps_enabled && !s.connected_rooms && s.enhanced);
+  assert(p->feature_set_option(p->ctx,"sm-widescreen","widescreen","aspect","21:9"));
+  assert(p->commit(p->ctx,NULL) && SmVideoLoad(&loaded,path));
+  assert(loaded.enhanced && loaded.aspect==SM_ASPECT_21_9 && !loaded.replay_recording);
+  assert(!remove(path));
+}
+#endif
 int main(int argc,char **argv) {
   assert(argc==2);
+#if defined(SM_TEST_WIDESCREEN_ONLY)
+  widescreen_only(argv[1]);
+  puts("settings of a title that offers only widescreen passed");
+  return 0;
+#endif
   geometry(); clock_invariance(); mods_and_persistence(argv[1]);
   puts("Super Metroid video geometry, cadence and Mods checks passed.");
   return 0;

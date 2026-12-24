@@ -1,7 +1,5 @@
 /* One standard missile opens a red door. The original PLM still accepts the
  * projectile, advances its hit counter and performs opening/save-bit updates. */
-#include <stdio.h>
-
 #include "mod_hook.h"
 #include "mod_runtime.h"
 #include "sm_mod_support.h"
@@ -22,8 +20,11 @@ uint32 SmSingleMissileDoorHook(CpuState *cpu, uint32 pc24) {
 
 static void SmSingleMissileDoorsActivate(void) {
   static const uint32_t hooks[] = {0x84bd50};
-  size_t armed = SmModArmHooks("one-missile red doors", hooks, 1);
-  fprintf(stderr, "[mods] one-missile red doors: %zu/1 hooks\n", armed);
+  /* It recognises the four red door cap PLM headers ($84:C88A-$C89C). */
+  static const SnesModDataRange headers[] = {{0x84C88A, 0x18}};
+  SmModUnit unit = {.name = "one-missile red doors", .hooks = hooks, .hook_count = 1,
+                    .data = headers, .data_count = 1};
+  SmModArmUnit(&unit);
 }
 
 SNES_MOD_CONSTRUCTOR(sm_register_single_missile_doors) {

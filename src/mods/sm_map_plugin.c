@@ -66,6 +66,7 @@ static bool Ensure(void) {
   unsigned bends=SmWorldLayout(&world,layout); ready=true;
   fprintf(stderr,"[mods] map model: %u rooms, %u doors, %u states, %u markers; %u atlas connectors\n",
     world.room_count,world.door_count,world.state_count,world.marker_count,bends);
+  if (world.dropped) fprintf(stderr,"[mods] map model: %u room(s) left out: %s\n",world.dropped,world.error);
   return true;
 }
 static bool MapPage(const uint8_t *ram) {
@@ -251,24 +252,54 @@ static void Register(void) {
 }
 static void LoadArt(const char *feature) {
   char path[4096];
-  if (map_art.ready || !snes_mod_runtime_resource_path_c(PACKAGE,feature,"zero-mission",path,sizeof(path))) return;
-  if (SmMapArtLoad(&map_art,path)) fprintf(stderr,"[mods] Zero Mission donor map tiles/palette loaded read-only\n");
+  if (map_art.ready) { SmModSummary(feature,"Zero Mission map art"); return; }
+  if (!snes_mod_runtime_resource_path_c(PACKAGE,feature,"zero-mission",path,sizeof(path))) return;
+  if (SmMapArtLoad(&map_art,path)) SmModSummary(feature,"Zero Mission map art");
   else fprintf(stderr,"[mods] Zero Mission map donor unavailable; using standard map symbols\n");
+}
+/* Each map feature is a unit (sm_mod_support.h): the parsed world model
+ * assumes the title's own layout (SmWorldLayoutRanges); the pause and world maps
+ * also read the area map tiles ($82:964A) and their bit tables ($82:9717).
+ * The flags area_enabled/world_enabled/mini_enabled are the units' live
+ * states. A unit coming on (again) re-parses the image it now holds. */
+static void MapUnitChanged(bool live,const char *reason) {
+  (void)reason;
+  if (live) ready=failed=false;
+}
+/* The pause map also draws inside the native map page's frame (its title
+ * band and the map window, $B6:E000 to VRAM $3800 by
+ * LoadPauseScreenBaseTilemaps), leaving the frame's borders and footer. */
+static void ArmMapUnit(const char *name,bool *live,bool tiles,bool frame,const uint32_t *hooks,size_t hook_count) {
+  static const uint32_t routines[]={SM_WORLD_LAYOUT_ROUTINES,0x82943D /* LoadPauseMenuMapTilemap */};
+  SnesModDataRange data[SM_WORLD_LAYOUT_RANGES+3]={0};
+  SmWorldRange layout_data[SM_WORLD_LAYOUT_RANGES];SmWorldLayoutRanges(layout_data);
+  for (unsigned i=0;i<SM_WORLD_LAYOUT_RANGES;++i) data[i]=(SnesModDataRange){layout_data[i].pc24,layout_data[i].length};
+  data[SM_WORLD_LAYOUT_RANGES]=(SnesModDataRange){0x82964A,24};
+  data[SM_WORLD_LAYOUT_RANGES+1]=(SnesModDataRange){0x829717,16};
+  data[SM_WORLD_LAYOUT_RANGES+2]=(SnesModDataRange){0xB6E000,0x800};
+  size_t routine_count=sizeof(routines)/sizeof(*routines),data_count=sizeof(data)/sizeof(*data);
+  SmModUnit unit={.name=name,.hooks=hooks,.hook_count=hook_count,
+      .routines=routines,.routine_count=tiles ? routine_count : routine_count-1,
+      .data=data,.data_count=data_count-(frame ? 0 : 1)-(tiles ? 0 : 2),.live=live,.on_change=MapUnitChanged};
+  SmModArmUnit(&unit);
 }
 static void AreaActivate(void) {
   SmModValue value;
-  area_enabled=true;
+  ArmMapUnit("pause-map",&area_enabled,true,true,NULL,0);
   contrast=!strcmp(SmModOption(&value,PACKAGE,"pause-map","style","detailed"),"contrast");
   extra_scroll=!strcmp(SmModOption(&value,PACKAGE,"pause-map","scroll","normal"),"extra");
   if (!contrast) LoadArt("pause-map");
   Register();
 }
-static void WorldActivate(void) { world_enabled=true; LoadArt("world-map"); Register(); }
+static void WorldActivate(void) {
+  ArmMapUnit("world-map",&world_enabled,true,false,NULL,0); LoadArt("world-map"); Register();
+}
 static void MiniActivate(void) {
-  SmModValue value; mini_enabled=true;
+  SmModValue value;
   mini_pause=!strcmp(SmModOption(&value,PACKAGE,"minimap","background","live"),"paused");
   mini_width=!strcmp(SmModOption(&value,PACKAGE,"minimap","size","small"),"large") ? 160 : 128;
-  if (mini_pause) { static const uint32_t pc[]={0x828b47}; SmModArmHooks("minimap",pc,1); }
+  static const uint32_t pc[]={0x828b47};
+  ArmMapUnit("minimap",&mini_enabled,false,false,pc,mini_pause ? 1 : 0);
   Register();
 }
 static void Reset(void) {

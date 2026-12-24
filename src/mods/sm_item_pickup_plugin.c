@@ -68,6 +68,9 @@ enum {
 };
 
 static bool g_skip_message, g_no_freeze, g_short_jingle, g_mute_jingle;
+/* The unit's live state (sm_mod_support.h); the seamless-door path calls
+ * SmItemPlanDoorMusic outside any hook, so it checks this too. */
+static bool g_pickup_live;
 
 typedef enum { kEtank, kReserve, kMissile, kSuper, kPowerBomb, kKinds } Kind;
 typedef struct {
@@ -172,7 +175,7 @@ static void MusicSet(uint8_t *ram, unsigned at, unsigned value) {
 }
 static bool DelayedFanfareReturn(const uint8_t *ram) {
   unsigned state=MusicWord(ram,kGameState);
-  if (!g_no_freeze || state<9 || state>11 || MusicWord(ram,0x63d) ||
+  if (!g_pickup_live || !g_no_freeze || state<9 || state>11 || MusicWord(ram,0x63d) ||
       MusicWord(ram,0x63f)<=8 || ram[0x64c]!=2) return false;
   unsigned read=MusicWord(ram,kMusicReadPos),write=MusicWord(ram,kMusicWritePos);
   if ((read & ~14u) || (write & ~14u) || read == write ||
@@ -232,6 +235,7 @@ uint32 SmItemDoorMusicHook(CpuState *cpu, uint32 pc24) {
 
 /* JSL DisplayMessageBox in a collect instruction (no-freeze). */
 uint32 SmItemMessageHook(CpuState *cpu, uint32 pc24) {
+  if (!g_pickup_live) return 0;
   if (g_short_jingle && !g_mute_jingle)
     for (int k = 0; k < kKinds; ++k)
       if (kMinor[k].box_jsl == (uint16_t)pc24 && MinorAfter(cpu, &kMinor[k]))
@@ -246,6 +250,7 @@ uint32 SmItemMessageHook(CpuState *cpu, uint32 pc24) {
  * left, 16-bit). */
 uint32 SmMessageBoxWaitHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
+  if (!g_pickup_live) return 0;
   uint16_t box = RAM16(cpu, kMessageBoxIndex) & 0xFF;
   if (g_short_jingle && !g_mute_jingle && cpu->X == 0x168 &&
       RAM16(cpu, kMusicReadPos) == RAM16(cpu, kMusicWritePos)) {
@@ -281,13 +286,21 @@ static void SmItemPickupActivate(void) {
   if (g_no_freeze)
     for (size_t i = 0; i < sizeof(kBoxCalls) / sizeof(kBoxCalls[0]); ++i)
       hooks[n++] = 0x840000u | kBoxCalls[i].jsl;
-  size_t armed = SmModArmHooks("item-pickup", hooks, n);
-  fprintf(stderr, "[mods] item pickup skip-message=%d no-freeze=%d short-jingle=%d mute-jingle=%d: %zu/%zu hooks\n",
-          g_skip_message, g_no_freeze, g_short_jingle, g_mute_jingle, armed, n);
+  /* QueueSfx2 mirrors QueueSfx2_Max6 ($80:90CB); the fanfare hook recognises
+   * the collect instructions (and ClearChargeBeamCounter) by address. */
+  static const uint32_t kRoutines[] = {0x8090CB, 0x848968, 0x848986, 0x8489A9, 0x8489D2,
+      0x8489FB, 0x8488B0, 0x8488F3, 0x84891A, 0x848941, 0x84E29D};
+  SmModUnit unit = {.name = "item-pickup", .hooks = hooks, .hook_count = n,
+      .routines = kRoutines, .routine_count = sizeof(kRoutines) / sizeof(kRoutines[0]),
+      .live = &g_pickup_live};
+  SmModArmUnit(&unit);
+  SmModSummary("item-pickup", "%s%s%s%s", g_skip_message ? "skip message " : "",
+               g_no_freeze ? "no freeze " : "", g_short_jingle ? "short jingle " : "",
+               g_mute_jingle ? "mute jingle" : "");
 }
 
 static void SmItemPickupReset(void) {
-  g_skip_message=g_no_freeze=g_short_jingle=g_mute_jingle=false;
+  g_skip_message=g_no_freeze=g_short_jingle=g_mute_jingle=g_pickup_live=false;
 }
 SNES_MOD_CONSTRUCTOR(sm_register_item_pickup_plugin) {
   snes_mod_register_reset_callback(SmItemPickupReset);

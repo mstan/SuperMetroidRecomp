@@ -6,9 +6,16 @@
 int snes_mod_register_activation_plugin(const char *id,SNESModActivationCallback callback) {
   (void)id;(void)callback;return 1;
 }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t count) {
-  (void)name;assert(count==1 && pcs[0]==0x8484ad);return count;
+static bool offered=true;   /* the title has the swap (snesrecomp title.json builtin_mods) */
+int snes_mod_runtime_builtin_offered_c(const char *package,const char *feature) {
+  assert(!strcmp(package,"super-metroid.balance-fixes") && !strcmp(feature,"swap-spring-xray"));return offered;
 }
+static unsigned arms;
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t count) {
+  (void)name;++arms;assert(count==1 && pcs[0]==0x8484ad);return count;
+}
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 #include "sm_item_layout_plugin.c"
 static uint8_t ram[0x20000], before[0x20000];
 static CpuState cpu;
@@ -39,6 +46,11 @@ int main(void) {
   assert(header(0xef57,0x96)==0xef63);
   ram[0xd882]=0x40;put(0x9a4,0x8002);
   assert(header(0xef57,0x96)==0xef57);
-  cpu.m_flag=1;assert(header(0xef57,0x96)==0xef57);
+  cpu.m_flag=1;assert(header(0xef57,0x96)==0xef57);cpu.m_flag=0;
+  /* A title without the swap has no such saves: nothing is armed, and the
+   * same battery is read as the original reads it. */
+  ram[0xd882]=0x40;ram[0xd874]=0;put(0x9a4,0x8000);
+  arms=0;offered=true;SmItemLayoutReset();assert(arms==1 && header(0xef63,0x26)==0xef57);
+  arms=0;offered=false;SmItemLayoutReset();assert(arms==0 && header(0xef63,0x26)==0xef63);
   puts("native item headers, location guards, stock partial saves and disabled swap continuity pass");
 }

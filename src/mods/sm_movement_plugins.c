@@ -113,10 +113,13 @@ static bool FacingHeld(const CpuState *cpu) {
   return Held(cpu, FacingLeft(cpu) ? kCfgLeft : kCfgRight);
 }
 
-/* Options of the enabled features; all false/zero when disabled. */
+/* Options of the enabled features; all false/zero when disabled. The
+ * feature flags (respin, steering, extras, momentum, ...) are each unit's live
+ * state (sm_mod_support.h), written by the engine's decision: a unit that is
+ * off never acts, even through a hook another unit shares ($91:81A9). */
 static struct {
   bool respin;
-  bool steering, spark_morph, spark_cancel; uint32_t steer_step;
+  bool steering, extras, spark_morph, spark_cancel; uint32_t steer_step;
   bool momentum, keep_boost;
   bool speed_ball, speed_ball_hold_run;
   bool quick_morph; unsigned hold_frames; bool cancel_morph, air_morph;
@@ -329,7 +332,7 @@ static void StopSparkSound(CpuState *cpu) {
   else { r[0x676+write]=0x10; r[0x648]=next; r[0x676+next]=0; }
 }
 uint32 SmMoveSparkCancelHook(CpuState *cpu,uint32 pc24) {
-  if (!g.steering || SparkKind(cpu)==kSparkNone) return 0;
+  if (!g.extras || SparkKind(cpu)==kSparkNone) return 0;
   bool morph=g.spark_morph && (W(cpu,kEquipped)&kItemMorph) && Pressed(cpu,kCfgDown);
   if (!morph && !(g.spark_cancel && Pressed(cpu,kCfgJump))) return 0;
   /* C2 commits the requested pose, aligns it and restores normal movement
@@ -433,20 +436,27 @@ static long IntOption(const char *feature, const char *option, long fallback, lo
   return v;
 }
 
-#define ARM(name, ...) do {                                                  \
+/* The scratch words the original game never touches (see the enum above). */
+static const SnesModRamRange kMorphHoldRam[]={{0x7E0B28,0x7E0B29}};
+static const SnesModRamRange kStoredSparkRam[]={{0x7E0B3A,0x7E0B3B}};
+static const SnesModRamRange kSteerRam[]={{0x7E0B4E,0x7E0B53}};
+static const SnesModRamRange kExtrasRam[]={{0x7E0B3A,0x7E0B3B},{0x7E0B52,0x7E0B53}};
+static const SnesModRamRange kNoRam[1];
+
+#define ARM_RAM(live_, name_, ram_, ram_n_, ...) do {                          \
     static const uint32_t pcs_[] = {__VA_ARGS__};                            \
-    size_t n_ = sizeof(pcs_) / sizeof(pcs_[0]);                              \
-    size_t armed_ = SmModArmHooks(name, pcs_, n_);                           \
-    fprintf(stderr, "[mods] %s: %zu/%zu hooks\n", name, armed_, n_);         \
+    SmModUnit unit_ = {.name = name_, .hooks = pcs_,                        \
+        .hook_count = sizeof(pcs_) / sizeof(pcs_[0]),                        \
+        .scratch = (ram_), .scratch_count = (ram_n_), .live = (live_)};       \
+    SmModArmUnit(&unit_);                                                    \
   } while (0)
+#define ARM(live_, name_, ...) ARM_RAM(live_, name_, kNoRam, 0, __VA_ARGS__)
 
 static void SmRespinActivate(void) {
-  g.respin = true;
-  ARM("respin", 0x9181A9, 0x91FC99);
+  ARM(&g.respin, "respin", 0x9181A9, 0x91FC99);
 }
 static void SmFallingAimActivate(void) {
-  g.falling_aim_turn=true;
-  ARM("falling down-aim turning",0x9181a9);
+  ARM(&g.falling_aim_turn, "falling down-aim turning", 0x9181a9);
 }
 
 /* Select the diagonal dispatcher when the stock handler pointer is stored.
@@ -463,29 +473,33 @@ static void SmShinesparkSteeringActivate(void) {
   SmModValue strength_value;
   const char *strength = SmModOption(&strength_value, PACKAGE, "shinespark-steering",
                                      "strength", "normal");
-  g.steering = true;
   g.spark_morph=SmModOptionBool(PACKAGE,"shinespark-steering","down-to-morph",false);
   g.spark_cancel=SmModOptionBool(PACKAGE,"shinespark-steering","jump-to-cancel",false);
   g.steer_step = !strcmp(strength, "weak") ? 0x8000u : !strcmp(strength, "strong") ? 0x20000u : 0x10000u;
-  fprintf(stderr, "[mods] shinespark steering %s\n", strength);
-  ARM("shinespark-steering", 0x91FADB, 0x90D0E6, 0x90D0EC, 0x90D0EF, 0x90D0F2);
-  if (g.spark_morph || g.spark_cancel) ARM("shinespark-extras",0x90D0AB,0x90D0D7,0x90D106);
+  ARM_RAM(&g.steering, "shinespark-steering", kSteerRam, 1,
+          0x91FADB, 0x90D0E6, 0x90D0EC, 0x90D0EF, 0x90D0F2);
+  SmModSummary("shinespark-steering", "%s", strength);
+  if (g.spark_morph || g.spark_cancel) {
+    /* StopSparkSound mirrors QueueSfx3_Max6's queue rules. */
+    static const uint32_t pcs[] = {0x90D0AB, 0x90D0D7, 0x90D106}, routines[] = {0x80914D};
+    SmModUnit unit = {.name = "shinespark-extras", .hooks = pcs, .hook_count = 3,
+        .routines = routines, .routine_count = 1,
+        .scratch = kExtrasRam, .scratch_count = 2, .live = &g.extras};
+    SmModArmUnit(&unit);
+  }
 }
 
 static void SmLandingMomentumActivate(void) {
-  g.momentum = true;
   g.keep_boost = SmModOptionBool(PACKAGE, "landing-momentum", "speed-booster", true);
-  ARM("landing-momentum", 0x91F030, 0x90A3D0);
+  ARM(&g.momentum, "landing-momentum", 0x91F030, 0x90A3D0);
 }
 
 static void SmSpeedBallActivate(void) {
-  g.speed_ball = true;
   g.speed_ball_hold_run = SmModOptionBool(PACKAGE, "speed-ball", "hold-run", true);
-  ARM("speed-ball", 0x909771);
+  ARM(&g.speed_ball, "speed-ball", 0x909771);
 }
 
 static void SmQuickMorphActivate(void) {
-  g.quick_morph = true;
   g.hold_frames = (unsigned)IntOption("quick-morph", "hold-frames", 12, 0, 60);
   g.cancel_morph = SmModOptionBool(PACKAGE, "quick-morph", "item-cancel", true);
   g.air_morph=SmModOptionBool(PACKAGE,"quick-morph","air-morph",false);
@@ -494,37 +508,32 @@ static void SmQuickMorphActivate(void) {
   if (g.air_morph && !snes_mod_runtime_feature_enabled_c("super-metroid.controls","zero-mission") &&
       !snes_mod_runtime_feature_enabled_c("super-metroid.controls","dread-shoulders"))
     snes_mod_register_input_transform(QuickMorphInput);
-  fprintf(stderr, "[mods] quick morph: hold %u frames, item cancel %s\n",
-          g.hold_frames, g.cancel_morph ? "on" : "off");
-  ARM("quick-morph", 0x9181A9);
+  ARM_RAM(&g.quick_morph, "quick-morph", kMorphHoldRam, 1, 0x9181A9);
+  SmModSummary("quick-morph", "hold %u frames, item cancel %s", g.hold_frames, g.cancel_morph ? "on" : "off");
 }
 
 static void SmSpaceJumpActivate(void) {
   SmModValue window_value;
   const char *window = SmModOption(&window_value, PACKAGE, "space-jump", "window", "falling");
-  g.space_jump = true;
   g.space_jump_anytime = !strcmp(window, "anytime");
-  fprintf(stderr, "[mods] space jump window: %s\n", window);
-  ARM("space-jump", 0x90A488);
+  ARM(&g.space_jump, "space-jump", 0x90A488);
+  SmModSummary("space-jump", "%s", window);
 }
 
 static void SmBombControlActivate(void) {
   SmModValue mode_value;
   const char *mode = SmModOption(&mode_value, PACKAGE, "bomb-control", "mode", "instant");
-  g.bomb_control = true;
   g.bomb_instant = strcmp(mode, "no-jump") != 0;
-  fprintf(stderr, "[mods] bomb control: %s\n", mode);
-  ARM("bomb-control", 0x90BFFE, 0xA0984B);
+  ARM(&g.bomb_control, "bomb-control", 0x90BFFE, 0xA0984B);
+  SmModSummary("bomb-control", "%s", mode);
 }
 
 static void SmStoreShinesparkActivate(void) {
-  g.store_spark = true;
-  ARM("store-shinespark", 0x91F7B0, 0x91DB08, 0x90D036);
+  ARM_RAM(&g.store_spark, "store-shinespark", kStoredSparkRam, 1, 0x91F7B0, 0x91DB08, 0x90D036);
 }
 
 static void SmMotionBallAnimationActivate(void) {
-  g.motion_ball_animation = true;
-  ARM("motion-ball-animation", 0x908011);
+  ARM(&g.motion_ball_animation, "motion-ball-animation", 0x908011);
 }
 
 static void SmMovementReset(void) { memset(&g, 0, sizeof(g)); }

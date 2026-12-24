@@ -17,7 +17,7 @@
 #include "common_rtl.h"
 #include "netplay/snes_netplay.h"
 #include "snes_osd.h"
-void RtlSaveLoad(int t, int slot) { (void)t; (void)slot; }
+bool RtlSaveLoad(int t, int slot) { (void)t; (void)slot; return false; }
 /* The menu now saves/loads through snapshot paths directly (framework
  * 2026-09); the gesture under test never reaches them. */
 void RtlEnsureSaveDir(void) { }
@@ -30,6 +30,14 @@ void RtlSaveSlotPath(int slot, char *buf, size_t buflen) {
 void snes_osd_push_slot_saved(int s) { (void)s; }
 void snes_osd_push_slot_loaded(int s) { (void)s; }
 void snes_osd_push_slot_empty(int s) { (void)s; }
+void snes_osd_push_slot_other_game(int s) { (void)s; }
+void snes_osd_push_slot_older_build(int s) { (void)s; }
+void snes_osd_push_slot_newer_build(int s) { (void)s; }
+void snes_osd_push_slot_unavailable(int s) { (void)s; }
+void snes_osd_push_slot_damaged(int s) { (void)s; }
+RtlLoadRefusal RtlClassifyLoadRefusal(const char *path, char *saved_as) {
+    (void)path; (void)saved_as; return kRtlLoadRefusal_NoState;
+}
 /* Exercise the offline gesture without linking a session or toast renderer. */
 int snes_netplay_active(void) { return 0; }
 int snes_netplay_is_host(void) { return 0; }

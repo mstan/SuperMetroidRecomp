@@ -2,7 +2,9 @@
 
 #include "sm_mod_support.h"
 
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "common_cpu_infra.h"
@@ -10,6 +12,7 @@
 #include "mod_hook.h"
 #include "sm_direct_missile.h"
 #include "sm_item_layout_plugin.h"
+#include "sm_site_code.h"
 #include "mod_runtime.h"
 #include "snes/snes.h"
 
@@ -28,18 +31,120 @@ bool SmModOptionBool(const char *package, const char *feature,
                              fallback ? "true" : "false"), "true");
 }
 
-size_t SmModArmHooks(const char *name, const uint32_t *pcs, size_t count) {
-  size_t armed = 0;
-  for (size_t i = 0; i < count; ++i) {
-    if (snes_mod_hook_arm(pcs[i], true)) {
-      armed++;
-      continue;
-    }
-    fprintf(stderr, "[mods] %s: no mod_hook declared at $%06X\n",
-            name, (unsigned)pcs[i]);
-    host_report_breadcrumb("mod hook missing: %s $%06X", name, (unsigned)pcs[i]);
+bool SmModSwitch(const char *package, const char *feature, const char *option) {
+  SmModValue value;
+  return snes_mod_runtime_feature_option_value_c(package, feature, option, value.text,
+                                                 sizeof(value.text)) &&
+         !strcmp(value.text, "true");
+}
+
+/* ── feature units ─────────────────────────────────────────────────────────
+ * Each unit is an engine feature group (mod_group.h). The engine owns the
+ * decision; this table only carries each unit's `live` pointer and callback
+ * (the group's context), so plugins can gate their callbacks, input
+ * transforms and overlays on the unit's own state. */
+typedef struct SmModBinding {
+  char name[64];
+  bool *live;
+  void (*on_change)(bool live, const char *reason);
+  void (*unwind_restored)(void);
+  bool used;
+} SmModBinding;
+enum { kMaxBindings = 160 };
+static SmModBinding s_bindings[kMaxBindings];
+
+static void binding_changed(void *context, bool live, const char *reason) {
+  SmModBinding *b = context;
+  if (!b || !b->used) return;
+  if (b->live) *b->live = live;
+  if (b->on_change) b->on_change(live, reason ? reason : "");
+}
+static void binding_restored(void *context) {
+  SmModBinding *b = context;
+  if (b && b->used && b->unwind_restored) b->unwind_restored();
+}
+
+static SmModBinding *binding_for(const char *name) {
+  SmModBinding *free_slot = NULL;
+  for (size_t i = 0; i < kMaxBindings; ++i) {
+    if (s_bindings[i].used && !strcmp(s_bindings[i].name, name)) return &s_bindings[i];
+    if (!s_bindings[i].used && !free_slot) free_slot = &s_bindings[i];
   }
-  return armed;
+  return free_slot;
+}
+
+static unsigned count32(size_t n) { return n > 0xFFFFu ? 0xFFFFu : (unsigned)n; }
+
+int SmModArmUnit(const SmModUnit *u) {
+  if (!u || !u->name) return -1;
+  SmModBinding *b = binding_for(u->name);
+  if (!b) {
+    fprintf(stderr, "[mods] %s: off -- the feature table is full\n", u->name);
+    if (u->live) *u->live = false;
+    return -1;
+  }
+  memset(b, 0, sizeof(*b));
+  snprintf(b->name, sizeof(b->name), "%s", u->name);
+  b->live = u->live;
+  b->on_change = u->on_change;
+  b->unwind_restored = u->unwind_restored;
+  b->used = true;
+  if (b->live) *b->live = false;   /* until the engine decides */
+  /* Original code relied on at sites no certified routine covers. */
+  SnesModDataRange code[16];
+  size_t code_count = 0;
+  bool code_fits = SmSiteCodeCollect(u->hooks, u->hook_count, code, &code_count, 16) &&
+                   SmSiteCodeCollect(u->operands, u->operand_count, code, &code_count, 16);
+  if (!code_fits) fprintf(stderr, "[mods] %s: more original-code ranges than fit; the rest stay undeclared\n", u->name);
+  SnesModGroupDecl d = {
+    .name = u->name,
+    .hooks = u->hooks, .hook_count = count32(u->hook_count),
+    .operands = u->operands, .values = u->values, .operand_count = count32(u->operand_count),
+    .routines = u->routines, .routine_count = count32(u->routine_count),
+    .data = u->data, .data_count = count32(u->data_count),
+    .scratch = u->scratch, .scratch_count = count32(u->scratch_count),
+    .state = u->state, .state_count = count32(u->state_count),
+    .on_change = binding_changed, .context = b,
+    .code = code, .code_count = count32(code_count),
+    .summary = u->summary,
+    .needs = u->needs, .need_count = count32(u->need_count),
+    .unwind_restored = u->unwind_restored ? binding_restored : NULL,
+  };
+  int id = snes_mod_group_request(&d);
+  if (id < 0) {
+    if (b->live) *b->live = false;
+    b->used = false;
+    host_report_breadcrumb("mod feature not requested: %s", u->name);
+  }
+  return id;
+}
+
+int SmModArmHooksLive(const char *name, const uint32_t *pcs, size_t count, bool *live) {
+  SmModUnit u = {.name = name, .hooks = pcs, .hook_count = count, .live = live};
+  return SmModArmUnit(&u);
+}
+
+void SmModWithdrawUnit(const char *name) {
+  int id = snes_mod_group_find(name);
+  if (id >= 0) snes_mod_group_withdraw(id);
+}
+
+void SmModSummary(const char *name, const char *fmt, ...) {
+  char text[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(text, sizeof(text), fmt, ap);
+  va_end(ap);
+  (void)snes_mod_group_set_summary(snes_mod_group_find(name), text);
+}
+
+bool SmModUnitLive(const char *name) {
+  return snes_mod_group_live(snes_mod_group_find(name));
+}
+
+const char *SmModUnitReason(const char *name) {
+  const char *r = snes_mod_group_reason(snes_mod_group_find(name));
+  return r ? r : "";
 }
 
 uint16_t SmModReadRom16(uint32_t snes_addr) {
@@ -51,6 +156,10 @@ uint16_t SmModReadRom16(uint32_t snes_addr) {
 
 /* Reset the generated, declaration-sized runtime before each activation. */
 static void SmModSupportReset(void) {
+  /* The engine already forgot every group (mod_runtime runs
+   * snes_mod_group_reset before the reset callbacks, calling each live unit's
+   * callback with false), so the bindings can go. */
+  memset(s_bindings, 0, sizeof(s_bindings));
   snes_mod_hook_disarm_all();
   snes_mod_operand_clear_all();
   SmDirectMissileReset();

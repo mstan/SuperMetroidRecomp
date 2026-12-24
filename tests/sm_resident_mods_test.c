@@ -17,7 +17,10 @@ int snes_mod_register_activation_plugin(const char *id,SNESModActivationCallback
 int snes_mod_register_reset_callback(SNESModActivationCallback fn) {
   assert(reset_count<8);resets[reset_count++]=fn;return 1;
 }
-size_t SmModArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name;assert(pcs && n);return n; }
+int snes_mod_runtime_builtin_offered_c(const char *p,const char *f) { (void)p;(void)f;return 1; }
+static size_t TestArmHooks(const char *name,const uint32_t *pcs,size_t n) { (void)name;assert(pcs && n);return n; }
+#define SM_TEST_ARM_HOOKS TestArmHooks
+#include "sm_mod_unit_test_stub.h"
 static uint8_t Read(void *unused,uint32_t a) {
   (void)unused;unsigned offset=((a>>16)&127)*32768u+(a&32767);
   return (a&0x8000) && offset<0x300000 ? rom[offset] : 255;
@@ -28,6 +31,8 @@ const char *SmModOption(SmModValue *v,const char *pkg,const char *feature,const 
   snprintf(v->text,sizeof(v->text),"%s",!strcmp(feature,"health-multipliers") ? "2" : fallback);return v->text;
 }
 bool SmCombatSpinHazardsActive(void) { return protect_fire; }
+static uint8_t *pickup_ram;static unsigned pickup_slot;
+void SmCombatAttractPickup(uint8_t *ram,unsigned k) { pickup_ram=ram;pickup_slot=k; }
 #include "../src/mods/sm_item_layout_plugin.c"
 #include "../src/mods/sm_resident_mods.c"
 static void put(unsigned a,unsigned v) { active[a]=v;active[a+1]=v>>8; }
@@ -68,6 +73,8 @@ int main(int argc,char **argv) {
   Interp816 c={0};c.k=0xa0;c.pc=0xa07a;ResidentMods(&c,active);assert(c.pc==0xa07a);
   protect_fire=true;ResidentMods(&c,active);assert(c.pc==0xa0b7);
   c.pc=0xa07a;put(0xa6e,0);ResidentMods(&c,active);assert(c.pc==0xa07a);
+  assert(!pickup_ram);c.k=0x86;c.pc=0xefe0;c.x=6;ResidentMods(&c,active);
+  assert(pickup_ram==active && pickup_slot==6 && c.pc==0xefe0); /* item magnet, resident drops too */
   free(world);free(rom);
   puts("PASS: actual resident item PLMs, challenge coexistence, off-save continuity and active-only plume policy");
 }
