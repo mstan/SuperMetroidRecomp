@@ -997,10 +997,10 @@ static void resident_in_native_padding(void) {
   for (unsigned y=1; y<=224; ++y) SmRendererCaptureLine(&ppu,y);
   const SmViewport view={342,43,16.0/9,true};
   assert(SmRendererEndFrame(stock) && SmRendererDraw(output,view,false,1));
-  /* Physical ownership can overlap authored allocations, as in A45C's
-   * copied Morph tunnel. The same neighbor owns scenery and actors; Root
-   * keeps its own side, and publications without ownership keep native art. */
-  assert(output[80*view.width+view.extra+64]==(ownership || padded ? 0x0000ffu : 0xff0000u));
+  /* Physical ownership can overlap authored allocations, as in the Wrecked
+   * Ship and A45C's copied Morph tunnel. A block the current room has, air
+   * included, stays its own; the neighbor shows only in its padding. */
+  assert(output[80*view.width+view.extra+64]==(padded ? 0x0000ffu : 0xff0000u));
   assert(output[80*view.width+view.extra-32]==0xff0000);
   }
   ResetFixtureRenderer();memset(ram,0,sizeof(ram));memset(&ppu,0,sizeof(ppu));
@@ -1060,6 +1060,7 @@ static void resident_padding_keeps_root_objects(void) {
     ppu.inidisp=15;ppu.bgmode=1;ppu.bgTileAdr=1;ppu.hScroll[0]=256;ppu.screenEnabled[0]=17;
     ppu.cgram[1]=31;ppu.cgram[193]=31<<5;ppu.oam[0]=64|(80<<8);ppu.oam[1]=0x3800;
     for (unsigned y=0; y<8; ++y) { ppu.vram[y]=255;ppu.vram[4096+y]=255; }
+    word(0x10002+2*(5*32+20),0x83ff);   /* Root's own padding: a live block of Root would keep the pixel */
     word(0xc40,1);word(0xc18,0x100);word(0xcb8,0x9000);word(0xb64,320);word(0xb78,80);
     romword(0x99000,1);romword(0x99005,0x3800);
     SmRoomScene *scene=calloc(1,SmRoomSceneBytes(1));assert(scene);
@@ -3056,14 +3057,27 @@ int main(int argc, char **argv) {
       }
       assert(SmRendererEndFrame(stock));
       assert(SmRendererDraw(output, view, false, 1));
-      assert(SmRendererGetStats().power_bomb_lines == (fault ? 0u : 224u));
+      unsigned rebuilt_lines = 0;
       for (unsigned y = 0; y < 224; ++y) {
         unsigned row = (y + 1) % 192;
+        /* Without a verified table (faults 2 and 3) a row below the HUD whose
+         * edge the original clipped still follows from its other edge: the
+         * blast is symmetric about its center. Both clipped: all lit. */
+        int first = ram[0xc406 + row], last = ram[0xc506 + row];
+        bool rebuilt = false;
+        if (fault >= 2 && y >= 31 && first < last) {
+          if (first == 0 && last == 255) { first = -10000; last = 10000; rebuilt = true; }
+          else if (first == 0 && last > center && 2 * center - last < 0) { first = 2 * center - last; rebuilt = true; }
+          else if (last == 255 && first < center && 2 * center - first > 255) { last = 2 * center - first; rebuilt = true; }
+        }
+        rebuilt_lines += rebuilt;
         for (int x = -view.extra; x < 256 + view.extra; ++x) {
           int left = ram[0xc406 + row], right = ram[0xc506 + row];
           if (!fault && (x < 0 || x >= 256)) {
             left = center - (180 - (int)row / 2);
             right = center + (180 - (int)row / 2);
+          } else if (rebuilt) {
+            left = first; right = last;
           } else {
             if (left == 0) left = -view.extra;
             if (right == 255) right = 255 + view.extra;
@@ -3072,6 +3086,8 @@ int main(int argc, char **argv) {
                  (x >= left && x <= right ? 0u : 0xff0000u));
         }
       }
+      assert(fault < 2 || rebuilt_lines);
+      assert(SmRendererGetStats().power_bomb_lines == (fault ? rebuilt_lines : 224u));
     }
   }
   /* Grapple crosses X=256: native clipping stops its OAM loop, while the
