@@ -8,12 +8,21 @@ static const SmRoomHatch kHatches[] = {
   {0x92fd, 22, 76, 80},  /* Parlor */
   {0x962a, 6, 0, 6},     /* Red Brinstar elevator */
   {0x948c, 22, 44, 48},  /* Crateria Kihunter */
+  {0x9d9c, 54, 0, 6}, {0xafce, 54, 0, 6},
+  {0x9dc7, 6, 42, 48}, {0xb139, 6, 42, 48},
+  {0xab8f, 102, 32, 38}, {0xab07, 6, 74, 80},
+  {0xa471, 22, 16, 22}, {0xa4da, 6, 10, 16},      /* Kraid's approach */
+  {0xa56b, 28, 22, 26}, {0xa59f, 0, 22, 26},      /* Kraid's eye door and lair */
+  {0xcc6f, 76, 6, 10}, {0xcd13, 0, 6, 10},        /* Phantoon's hatch */
 };
 static const SmRockPattern kPatterns[] = {
   {0x91f8,16,0,0x8111}, /* Landing Site: uninterrupted cave rock. */
   {0x92fd,16,0,0x8111}, /* Parlor. */
   {0x93fe,50,34,0x8111}, /* West Ocean. */
   {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
+  {0x948c,0,0,0x8111}, /* Kihunter shaft. */
+  {0xacb3,1,0,0x8164}, /* Bubble Mountain. */
+  {0xb07a,1,0,0x8164}, /* Bubble passage to Speed Booster. */
   {0xa471,8,3,0x8131}, /* Kraid approach shaft plating. */
   {0xa4da,17,17,0x8131}, /* Lower passage outside the lair. */
   {0xd340,45,31,0x8210}, /* Plasma Spark: sandstone below the pocket. */
@@ -51,6 +60,14 @@ static const SmRoomRoles kRooms[] = {
   {0x9d19, SM_ROLE_CAVE_RECESS}, {0x9d9c, SM_ROLE_CAVE_RECESS},   /* Pink Brinstar */
   {0x9e11, SM_ROLE_CAVE_RECESS}, {0x9e52, SM_ROLE_CAVE_RECESS},
   {0xa107, SM_ROLE_NEUTRAL_LIGHT},                    /* first missile room */
+  {0xa253, SM_ROLE_NEUTRAL_LIGHT}, {0xa2ce, SM_ROLE_NEUTRAL_LIGHT},
+  {0xa471, SM_ROLE_NEUTRAL_LIGHT}, {0xa4da, SM_ROLE_NEUTRAL_LIGHT},
+  {0xa521, SM_ROLE_NEUTRAL_LIGHT}, {0xa56b, SM_ROLE_NEUTRAL_LIGHT},
+  {0xa59f, SM_ROLE_NEUTRAL_LIGHT},
+  {0xa641, SM_ROLE_NEUTRAL_LIGHT | SM_ROLE_BARE_LEFT},
+  {0xa98d, SM_ROLE_SPIKE_WALL},                       /* Crocomire */
+  {0xacf0, SM_ROLE_QUAKE_PATH},                       /* Speed Booster Hall */
+  {0xad1b, SM_ROLE_QUAKE_SOURCE},                     /* Speed Booster */
   {0xcd13, SM_ROLE_PHANTOON},
   {0xdd58, SM_ROLE_MOTHER_BRAIN},
   {0xdf45, SM_ROLE_CERES_SHAFT},

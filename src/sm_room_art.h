@@ -46,7 +46,7 @@ typedef enum SmRoomRole {
   SM_ROLE_CLIMB_MIST = 1u << 2,       /* shares its screen-space mist with the other such room */
   SM_ROLE_LANDING_SHIP = 1u << 3,     /* the ship descends from above the room */
   SM_ROLE_CAVE_RECESS = 1u << 4,      /* matte is the cave background's blue-black shade */
-  SM_ROLE_NEUTRAL_LIGHT = 1u << 5,    /* previewed without the corridor's fixed colour */
+  SM_ROLE_NEUTRAL_LIGHT = 1u << 5,    /* dry interior: seen from outside without that room's fixed colour */
   SM_ROLE_PHANTOON = 1u << 6,         /* unpowered: neutral light; the boss dissolves */
   SM_ROLE_OPEN_WATER = 1u << 7,       /* preview shares the room's additive water */
   SM_ROLE_OCEAN_SKY = 1u << 8,        /* streams its own sky rows */
@@ -56,8 +56,12 @@ typedef enum SmRoomRole {
   SM_ROLE_CERES_CORRIDOR = 1u << 12,  /* first corridor beyond the shaft */
   SM_ROLE_CERES_STAIRS = 1u << 13,    /* first column shakes with the escape */
   SM_ROLE_CERES_LAB = 1u << 14,       /* composed reveal; evacuation notice */
+  SM_ROLE_BARE_LEFT = 1u << 15,       /* nothing continues past its left edge */
+  SM_ROLE_SPIKE_WALL = 1u << 16,      /* a destructible spike column hides the blind side */
+  SM_ROLE_QUAKE_SOURCE = 1u << 17,    /* its pickup starts the escape quake ... */
+  SM_ROLE_QUAKE_PATH = 1u << 18,      /* ... which goes on in this room */
 } SmRoomRole;
-typedef struct SmRoomRoles { uint16_t room, roles; } SmRoomRoles;
+typedef struct SmRoomRoles { uint16_t room; uint32_t roles; } SmRoomRoles;
 
 typedef struct SmRoomArt {
   const SmRoomHatch *hatches; unsigned hatch_count;

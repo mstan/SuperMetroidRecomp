@@ -101,6 +101,15 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
     if (current==((row==0 || row==3 ? 0x8000 : 0)|(original&0xc00)|(closed+frame))) return true;
   return false;
 }
+/* The spike wall is a live destructible column. Each course disappears
+ * with its own source, so a return after the collapse stays unobstructed. */
+static unsigned scenery_spike_wall(const uint8_t *ram,int x,int y) {
+  if (x<0 || x>=32*16 || y<3*16 || y>=11*16 || read16(ram,0x7a5)!=128 || read16(ram,0x7a7)!=16 ||
+      !SmRoomIs(read16(ram,0x79b),SM_ROLE_SPIKE_WALL)) return 0;
+  unsigned by=(unsigned)y/16;
+  if (!scenery_source(ram,34,by,0xa49c) || !scenery_source(ram,32,by,by&1 ? 0x8140 : 0x8120)) return 0;
+  return scenery_source(ram,((unsigned)x/16)&1,by&1,(by&1 ? 0x8140 : 0x8120)+(((unsigned)x/16)&1));
+}
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
   if (x<0 || y<0) return 0;
   unsigned room=read16(ram,0x79b),bx=(unsigned)x/16,by=(unsigned)y/16;

@@ -178,7 +178,7 @@ void SmRoomArrivalCap(unsigned definition, unsigned *x, unsigned *y) {
   for (unsigned i=0; i<world.door_count; ++i) {
     const SmWorldDoor *d=&world.doors[i];
     if (d->definition==definition && d->direction>=4) {
-      *x=d->arrival_x; *y=d->arrival_y; return;
+      SmRoomPreviewArrivalHatch(d,x,y); return;
     }
   }
 }
@@ -309,6 +309,22 @@ static unsigned image_pixel(const SmRoomImage *p,unsigned tile,int x,int y,unsig
   if (bpp==4) pixel|=(((p->vram[(a+16)&65535]>>shift)&1)<<2) | (((p->vram[(a+17)&65535]>>shift)&1)<<3);
   return pixel;
 }
+/* Lava HDMA drives BG2 vertical scroll from a rotating 16-entry table.
+ * Read only the wave component. The resident camera and the active VRAM
+ * ring have different origins, and VOFS wraps at 512. */
+static int heat_offset(const uint8_t *ram,int line) {
+  if (line<0 || line>224 || !(word(ram+0x197e)&2)) return 0;
+  for (unsigned i=0;i<12;i+=2) {
+    if (!word(ram+0x18b4+i) || word(ram+0x18cc+i)!=0xc3fd) continue;
+    unsigned table=word(ram+0x18d8+i);
+    if (table<0xc0b1 || table>=0xc0e1 || (table-0xc0b1)%3) continue;
+    unsigned wave=((table-0xc0b1)/3+(unsigned)line)&15;
+    int delta=(int)word(ram+0x9c46+2*wave)-(int)word(ram+0xb7);
+    delta=((delta+256)&511)-256;
+    return abs(delta)<=4 ? delta : 0;
+  }
+  return 0;
+}
 bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,uint16_t layers[3]) {
   if (!p || !layers) return false;
   const SmRoomPlacement *v=&p->placement;
@@ -331,6 +347,8 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
   if (cx>v->width-256) cx=v->width-256;
   if (cy>v->height-224) cy=v->height-224;
   int bx=lx-cx+parallax(cx,p->ram[0x91b]),by=ly-cy+parallax(cy,p->ram[0x91c]);
+  unsigned type=word(p->ram+0x196e);
+  if (type==2 || type==4) by+=heat_offset(p->ram,y-view_y);
   bool valid=true;
   if (!(p->ram[0x91b]&1)) {
     valid=bx>=0 && by>=0 && bx<(int)w*16 && by<(int)h*16;
@@ -341,7 +359,6 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
   }
   pixel=valid ? image_pixel(p,tile,bx,by,(p->ram[0x5d]>>4)*8192,4) : 0;
   if (pixel) layers[1]=(uint16_t)(((tile&0x2000 ? 11 : 7)<<12) | 0x100 | (((tile>>10)&7)*16+pixel));
-  unsigned type=word(p->ram+0x196e);
   if (type==2 || type==4 || type==6) {
     int surface=(int16_t)word(p->ram+(type==6 ? 0x195e : 0x1962));
     if (surface>=0 && ly>=surface-8 && SmRoomLiquidInside(p->ram,lx)) {

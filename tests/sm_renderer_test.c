@@ -616,8 +616,27 @@ static void shared_hud_liquid_map(void) {
       assert(output[y*view.width+view.extra+264]==0);
     }
   }
+  /* A margin row above the surface shows the blank cell even where the raster
+   * registers address the liquid's part of the tilemap: right after a vertical
+   * handoff they still follow the room left behind. */
+  word(0x1962,230);BeginFixtureFrame(ram,3);
+  for (unsigned y=1;y<=224;++y) {
+    ppu.hScroll[2]=1797;ppu.vScroll[2]=y<192 ? 0 : 55;
+    SmRendererCaptureLine(&ppu,y);
+  }
+  assert(SmRendererEndFrame(stock));
+  for (unsigned v=0;v<sizeof(views)/sizeof(views[0]);++v) {
+    SmViewport view=views[v];if (view.extra<16) continue;
+    assert(SmRendererDraw(output,view,false,1));
+    for (int y=199;y<=210;y+=11) {
+      assert(output[y*view.width+view.extra-8]==0x180000);
+      assert(output[y*view.width+view.extra+248]==(y==199 ? 0xffffffu : 0x00ff00u));
+      assert(output[y*view.width+view.extra+264]==0);
+    }
+    assert(output[223*view.width+view.extra-8]==0x00ff00);
+  }
   for (unsigned x=0;x<32;++x) ppu.vram[0x5800+18*32+x]=1;
-  ppu.cgram[27]=0;word(0x911,camera);
+  ppu.cgram[27]=0;word(0x911,camera);word(0x1962,201);
   /* A Power Bomb replaces this surface row with its color-math canvas.
    * A solid bank must not punch a bright fixed-color hole outside the blast. */
   word(0x592,0x8000);ppu.screenEnabled[0]=0;ppu.screenEnabled[1]=4;
