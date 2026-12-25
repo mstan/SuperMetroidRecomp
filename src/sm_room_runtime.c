@@ -116,6 +116,13 @@ static uint8_t read_bus(void *context, uint32_t a) {
       return r->tileset_data[key-0x340000u-r->tileset];
     return r->read(r->context,a);
   }
+  /* $A0:896F copies the seven-character debug name before the list.
+   * The empty list at the start of B4 (e.g. cleared Draygon) has none.
+   * Supply only the absent name, never enemy data or other bus reads. */
+  if (a>=0xb47ff9 && a<0xb48000 && r->cpu->k==0xa0 &&
+      r->cpu->pc==0x898e + 4*(int)((a-0xb47ff9)&~1u) && r->tileset==0x8000 &&
+      word(r->tileset_data)==0xffff && r->read(r->context,0xb48000)==0xff &&
+      r->read(r->context,0xb48001)==0xff) return 0;
   unsigned lo=a&65535;
   if (!((a>>16)&0x40)) {
     if (lo>=0x4300 && lo<0x4380) return r->dma_registers[lo-0x4300];
@@ -407,12 +414,19 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   return r;
 }
 static bool entry_only(const SmRoomRuntime *r,unsigned id,unsigned parameter) {
+  /* Cleared Spore Spawn still initializes the husk, opens the path and
+   * loads the dead-room palette via $A5:EA2A. It no longer starts a fight. */
+  if (id==0xdf3f && word(r->ram+0x79b)==0x9dc7 && word(r->ram+0x7bb)==0x9df3 &&
+      (r->ram[0xd829]&2)) return false;
   /* Kraid's native boss flag belongs only to the body. Its seven dependent
    * parts use fixed body/peer slots and must enter with that same encounter;
    * compacting them into a preview without the body executes invalid AI. */
   bool kraid_part=id>=0xe2ff && id<=0xe47f && !((id-0xe2ff)%0x40);
   return id && ((r->read(r->context,0xa00010u+id) || r->read(r->context,0xa00011u+id)) ||
-      kraid_part || (id==0xe23f && (parameter==2 || parameter==3)));
+      /* Draygon and Phantoon also have parts that index their body. */
+      kraid_part || id==0xde7f || id==0xdebf || id==0xdeff ||
+      id==0xe4ff || id==0xe53f || id==0xe57f ||
+      (id==0xe23f && (parameter==2 || parameter==3)));
 }
 bool SmRoomRuntimeEntryOnly(const SmRoomRuntime *r,const uint8_t ram[0x20000]) {
   if (!r || !ram) return false;
@@ -464,6 +478,15 @@ static bool load_population(SmRoomRuntime *r) {
    * immutable room scenery available independently of those native scripts. */
   if (!fixed_graphics(r)) return false;
   if (!call(r,0xa08a9e,3)) return false;
+  /* Spore Spawn's first dead-state instruction loads its three palette
+   * rows. A resident has no door fade to commit that deferred target. */
+  if (word(r->ram+0x7bb)==0x9df3 && word(r->ram+0xf78)==0xdf3f &&
+      word(r->ram+0xf92)==0xe6b9 && (rom_long(r,0xa5e6b9)&0xffff)==0xe91c) {
+    uint8_t db=r->cpu->db;
+    r->cpu->db=0xa5;r->cpu->y=0xe6bb;
+    if (!call(r,0xa5e91c,3)) return false;
+    r->cpu->db=db;
+  }
   /* Enemy initialization can replace its definition's default palette.
    * Ceres doors choose intact or escape colors here. Publish that completed
    * target, as the native room loader does after initializing its actors. */

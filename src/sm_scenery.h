@@ -17,6 +17,11 @@ static int scenery_hatch_left(const uint8_t *ram,int y) {
     case 0xa471: return y>=16*16 && y<22*16 ? 22*16 : -1;
     case 0xa4da: return y>=10*16 && y<16*16 ? 6*16 : -1;
     case 0xa56b: return y>=22*16 && y<26*16 ? 28*16 : -1;
+    case 0xa6e2: return y>=6*16 && y<10*16 ? 0 : -1;
+    case 0xda60: return y>=6*16 && y<10*16 ? 28*16 : y>=22*16 && y<26*16 ? 0 : -1;
+    case 0xd9aa: return y>=6*16 && y<10*16 ? 12*16 : -1;
+    case 0xd78f: return y>=38*16 && y<42*16 ? 0 : -1;
+    case 0xd48e: return y>=0 && y<6*16 ? 6*16 : -1;
     case 0xa59f: return y>=22*16 && y<26*16 ? 0 : -1;
     case 0xcc6f: return y>=6*16 && y<10*16 ? 76*16 : -1;
     case 0xcd13: return y>=6*16 && y<10*16 ? 0 : -1;
@@ -24,6 +29,8 @@ static int scenery_hatch_left(const uint8_t *ram,int y) {
   }
 }
 static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) {
+  if (read16(ram,0x79b)==0xa59f && x>=28*16 && x<32*16 &&
+      y>=22*16 && y<26*16) return foreground_room_visible(ram);
   int left=scenery_hatch_left(ram,y);
   return left>=0 && x>=left && x<left+4*16 && foreground_room_visible(ram);
 }
@@ -39,6 +46,15 @@ static const SmRockPattern sm_rock_patterns[] = {
   {0x93fe,50,34,0x8111}, /* West Ocean. */
   {0x9461,0,0,0x8111}, /* The other side of the West Ocean hatch. */
   {0x948c,0,0,0x8111}, /* Kihunter shaft. */
+  {0x95d4,0,4,0x8111}, /* Landing Site tunnel. */
+  {0x99f9,9,0,0x82e1}, /* Crateria super missile shaft. */
+  {0x975c,0,1,0x82e2}, /* Old Tourian pit. */
+  {0xa1d8,1,2,0x805f}, /* Blue Brinstar missile pedestal. */
+  {0x9f11,1,2,0x81e9}, /* Blue Brinstar vertical shaft. */
+  {0x9f64,32,2,0x81eb}, /* Blue Brinstar climb. */
+  {0x9e9f,127,34,0x81e9}, /* Morph Ball elevator. */
+  {0xd30b,0,33,0x8210}, /* Maridia elevator, below the steel shaft. */
+  {0xd27e,0,0,0x8210}, /* Upper sand passage. */
   {0xacb3,1,0,0x8164}, /* Bubble Mountain. */
   {0xb07a,1,0,0x8164}, /* Bubble passage to Speed Booster. */
   {0xa471,8,3,0x8131}, /* Kraid approach shaft plating. */
@@ -150,14 +166,24 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
 /* The spike wall is a live destructible column. Each course disappears
  * with its own source, so a return after the collapse stays unobstructed. */
 static unsigned scenery_spike_wall(const uint8_t *ram,int x,int y) {
-  if (read16(ram,0x79b)!=0xa98d || x<0 || x>=32*16 || y<3*16 || y>=11*16 ||
+  if (read16(ram,0x79b)!=0xa98d || x<0 || x>=32*16 || y<2*16 || y>=11*16 ||
       read16(ram,0x7a5)!=128 || read16(ram,0x7a7)!=16) return 0;
   unsigned by=(unsigned)y/16;
-  if (!scenery_source(ram,34,by,0xa49c) || !scenery_source(ram,32,by,by&1 ? 0x8140 : 0x8120)) return 0;
+  /* Bubbles can cross the upper lip by one block. Its lifetime is
+   * exactly that of the first destructible course below it. */
+  unsigned row=by==2 ? 3 : by;
+  if (!scenery_source(ram,34,row,0xa49c) || !scenery_source(ram,32,row,row&1 ? 0x8140 : 0x8120)) return 0;
   return scenery_source(ram,((unsigned)x/16)&1,by&1,(by&1 ? 0x8140 : 0x8120)+(((unsigned)x/16)&1));
 }
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
   if (x<0 || y<0) return 0;
+  /* The tunnel's roof and underside are empty solid courses with a
+   * repeating cutout, rather than the all-blank filler used elsewhere. */
+  if (read16(ram,0x79b)==0x95d4 && x<16*16 && y<16*16 &&
+      read16(ram,0x7a5)==16 && read16(ram,0x7a7)==16 &&
+      ((y<32 && scenery_source(ram,x/16,y/16,0x8844)) ||
+       (y>=14*16 && scenery_source(ram,x/16,y/16,0x8044))))
+    return scenery_source(ram,0,4,0x8111);
   unsigned room=read16(ram,0x79b),bx=(unsigned)x/16,by=(unsigned)y/16;
   const SmRockLayout *layout=&scenery_layouts[owner];
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);

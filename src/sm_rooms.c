@@ -862,7 +862,7 @@ static bool finish_door_arrival(uint8_t active[0x20000]) {
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
   unsigned cx,cy; SmRoomArrivalCap(transport_door,&cx,&cy);
   if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return true;
-  if (SmDoorHasArrivalCap(direction)) {
+  if (SmDoorArrivalHatch(transport_door,direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};
     if (!door_change(&c,cx,cy,(direction&3)^1,true)) return false;
   }
@@ -1192,7 +1192,7 @@ bool SmRoomsValidate(const void *in, size_t size) {
   if (h.transport_door) {
     if (h.transport_door<0x88fc || h.transport_door>=0xacf0 || !h.seamless ||
         ((read_rom(NULL,0x830003u+h.transport_door)&3)!=3 &&
-         !SmDoorHasArrivalCap(read_rom(NULL,0x830003u+h.transport_door)))) return false;
+         !SmDoorArrivalHatch(h.transport_door,read_rom(NULL,0x830003u+h.transport_door)))) return false;
     bool belongs=(read_rom(NULL,0x830000u+h.transport_door) |
         read_rom(NULL,0x830001u+h.transport_door)<<8)==h.root;
     unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)h.root,&n);

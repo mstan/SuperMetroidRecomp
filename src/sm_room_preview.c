@@ -303,7 +303,7 @@ static int heat_offset(const uint8_t *ram,int line) {
   }
   return 0;
 }
-bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,uint16_t layers[3]) {
+bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,uint16_t layers[3],const uint16_t *shared_vram) {
   if (!p || !layers) return false;
   const SmRoomPlacement *v=&p->placement;
   int lx=x-v->x, ly=y-v->y;
@@ -332,7 +332,11 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
     valid=bx>=0 && by>=0 && bx<(int)w*16 && by<(int)h*16;
     if (valid) tile=image_tile(p,word(p->ram+0x19602+2*((by/16)*w+bx/16)),bx,by);
   } else {
-    unsigned tx=((unsigned)bx/8)&63,ty=((unsigned)by/8)&31;
+    /* Cleared Kraid switches BG2 to one 32-column page. The hidden
+     * second page still contains the loader's fill word. Do not show it
+     * at the Varia threshold when the resident camera crosses X=256. */
+    unsigned columns=word(p->ram+0x7bb)==0xa5cb && p->ram[0x59]==0x48 ? 32 : 64;
+    unsigned tx=((unsigned)bx/8)&(columns-1),ty=((unsigned)by/8)&31;
     tile=word(p->vram+0x9000+2*((tx&31)+ty*32+(tx>=32 ? 1024 : 0)));
   }
   pixel=valid ? image_pixel(p,tile,bx,by,(p->ram[0x5d]>>4)*8192,4) : 0;
@@ -344,7 +348,15 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
       unsigned fy=ly<surface ? 248u+(unsigned)(ly-surface+8) : 256u+((unsigned)(ly-surface)&255);
       unsigned tx=((unsigned)lx/8)&31,ty=fy/8;
       tile=word(p->vram+0xb000+2*(tx+(ty&31)*32+(ty>=32 ? 1024 : 0)));
-      pixel=image_pixel(p,tile,lx,(int)fy,(p->ram[0x5e]&15)*8192,2);
+      /* The private tilemap selects the room's own FX. The common
+       * two-bit characters live alongside the HUD at VRAM $4000 and
+       * are not part of a room tileset. Use their displayed phase. */
+      if (shared_vram && (p->ram[0x5e]&15)==4 && (tile&1023)<256) {
+        unsigned px=(lx&7)^((tile&0x4000) ? 7 : 0);
+        unsigned py=(fy&7)^((tile&0x8000) ? 7 : 0);
+        unsigned bits=shared_vram[0x4000+(tile&1023)*8+py];
+        pixel=((bits>>(7-px))&1)|(((bits>>(15-px))&1)<<1);
+      } else pixel=image_pixel(p,tile,lx,(int)fy,(p->ram[0x5e]&15)*8192,2);
       if (pixel) layers[2]=(uint16_t)(((tile&0x2000 ? 3 : 1)<<12) | 0x200 | (((tile>>10)&7)*4+pixel));
     }
   } else if (type==8 || type==10 || type==12) {
