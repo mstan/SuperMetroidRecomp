@@ -1,6 +1,7 @@
 #include "sm_renderer.h"
 #include "sm_room_preview.h"
 #include "sm_room_art.h"
+#include "sm_room_cover.h"
 #include "sm_door.h"
 #ifndef SM_NATIVE_RASTER
 #define SM_NATIVE_RASTER 0
@@ -1837,20 +1838,18 @@ typedef struct SmObjectClip { const SmRoomScene *rooms;unsigned room;int camera_
 /* A neighboring allocation can overlap multiple screens of another
  * route (notably the Wrecked Ship). A live block in the current room,
  * including air, takes precedence over the other route's wall. */
-static bool root_terrain(const SmRoomScene *rooms,int x,int y) {
-  const uint8_t *ram=rooms->native ? rooms->native_root.ram : frames[current].ram;
-  unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
-  if (x<0 || y<0 || (uint64_t)w*h>0x3200 || (unsigned)x/16>=w || (unsigned)y/16>=h) return false;
-  return read16(ram,0x10002+2*((unsigned)y/16*w+(unsigned)x/16))!=0x83ff;
+static SmRoomRock room_rock[SM_ROOM_RESIDENTS+1];   /* of the drawn scene; the current room's last */
+static SmRoomCover neighbor_cover(const SmRoomScene *rooms,unsigned index,int x,int y) {
+  const SmRoomImage *image=&rooms->rooms[index];const SmRoomPlacement *p=&image->placement;
+  if (x<p->left || y<p->top || x>=p->right || y>=p->bottom) return SM_COVER_NONE;
+  return SmRoomCoverAt(image->ram,&room_rock[index],x-p->x,y-p->y);
+}
+static bool neighbor_shown(const SmRoomScene *rooms,int x,int y,SmRoomCover cover) {
+  return SmRoomYields(rooms->native ? rooms->native_root.ram : frames[current].ram,
+      &room_rock[SM_ROOM_RESIDENTS],x,y,cover);
 }
 static bool object_room_pixel(const SmRoomScene *rooms,unsigned index,int x,int y) {
-  if (index) {
-    const SmRoomImage *image=&rooms->rooms[index-1];const SmRoomPlacement *p=&image->placement;
-    if (x<p->x || y<p->y || x>=p->x+p->width || y>=p->y+p->height ||
-        x<p->left || y<p->top || x>=p->right || y>=p->bottom) return false;
-    unsigned block=(unsigned)((y-p->y)/16)*(unsigned)(p->width/16)+(unsigned)((x-p->x)/16);
-    return read16(image->ram,0x10002+2*block)!=0x83ff && !root_terrain(rooms,x,y); /* same authored footprint as scenery */
-  }
+  if (index) return neighbor_shown(rooms,x,y,neighbor_cover(rooms,index-1,x,y)); /* same authored footprint as scenery */
   if (x<0 || y<0 || x>=(int)rooms->root_width || y>=(int)rooms->root_height) return false;
   for (unsigned i=1; i<=rooms->count; ++i) if (object_room_pixel(rooms,i,x,y)) return false;
   return true;
@@ -2591,9 +2590,14 @@ static void foreground_map(const uint8_t *ram,unsigned owner) {
 static void prepare_foreground(const SmSourceFrame *f,const SmRoomScene *rooms) {
   if (foreground_key==f && foreground_number==f->number) return;
   foreground_key=f;foreground_number=f->number;
-  foreground_map(rooms && rooms->native ? rooms->native_root.ram : f->ram,SM_ROOM_RESIDENTS);
-  if (rooms)
-    for (unsigned i=0;i<rooms->count;++i) foreground_map(rooms->rooms[i].ram,i);
+  const uint8_t *root=rooms && rooms->native ? rooms->native_root.ram : f->ram;
+  foreground_map(root,SM_ROOM_RESIDENTS);
+  if (!rooms) return;
+  SmRoomRockFind(root,&room_rock[SM_ROOM_RESIDENTS]);
+  for (unsigned i=0;i<rooms->count;++i) {
+    foreground_map(rooms->rooms[i].ram,i);
+    SmRoomRockFind(rooms->rooms[i].ram,&room_rock[i]);
+  }
 }
 static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsigned *block,unsigned *distance,bool *texture) {
   int w=(int)read16(ram,0x7a5),h=(int)read16(ram,0x7a7);
@@ -2769,7 +2773,9 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
   /* Only a published room scene authorizes foreign scenery. Widescreen
    * alone must not fall back to rendering immutable neighboring ROM rooms. */
   if (!rooms || y<30) return;
-  if (rooms) for (unsigned i=rooms->count; i-- >0;) {
+  uint8_t best[SM_MAX_WIDTH];   /* what the neighbors drawn so far have here */
+  memset(best,SM_COVER_NONE,sizeof(best));
+  for (unsigned i=rooms->count; i-- >0;) {
     const SmRoomImage *image=&rooms->rooms[i];
     const uint8_t *r=image->ram;
     SnesRenderRegisters p={0};
@@ -2802,6 +2808,13 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
       if (wx>=0 && wx<room_width && wy>=0 && wy<room_height && !padding[(wy/256)*16+wx/256] &&
           !(rooms->ownership && object_room_pixel(rooms,i+1,wx,wy))) continue;
       uint16_t layers[3],screens[2]={0x500,0x500};
+      /* Of several rooms at one place the nearest is drawn last. Its rock
+       * hides nothing a farther one shows, its filler no wall either. */
+      if (room_rock[i].any) {
+        SmRoomCover cover=neighbor_cover(rooms,i,wx,wy);
+        if (cover>best[sx]) continue;
+        best[sx]=(uint8_t)cover;
+      }
       if (!SmRoomSceneSample(image,wx,wy,camera_x,camera_y,layers)) continue;
       if (mist) layers[2]=background_pixel(fog,vram,x,y+1,true);
       if (mode7) {
@@ -3151,7 +3164,15 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
     for (int sx=0;sx<view.width;++sx) {
       const SmRoomImage *image=NULL;unsigned owner=SM_ROOM_RESIDENTS;uint16_t layers[3];
       int wx=cx+sx-view.extra,wy=cy+(int)y+1;
-      if (SmRoomSceneSample(root,wx,wy,cx,cy,layers)) image=root;
+      /* The same choice as neighboring_scenery's, nearest room first. */
+      unsigned over=rooms->count;SmRoomCover shown=SM_COVER_NONE;
+      if (room_rock[SM_ROOM_RESIDENTS].any) for (unsigned i=0;i<rooms->count;++i) {
+        SmRoomCover cover=neighbor_cover(rooms,i,wx,wy);
+        if (cover<shown && neighbor_shown(rooms,wx,wy,cover)) { over=i;shown=cover; }
+      }
+      if (over<rooms->count && SmRoomSceneSample(&rooms->rooms[over],wx,wy,cx,cy,layers)) {
+        image=&rooms->rooms[over];owner=over;
+      } else if (SmRoomSceneSample(root,wx,wy,cx,cy,layers)) image=root;
       for (unsigned i=0;!image && i<rooms->count;++i) if (SmRoomSceneSample(&rooms->rooms[i],wx,wy,cx,cy,layers)) {
         image=&rooms->rooms[i];owner=i;break;
       }

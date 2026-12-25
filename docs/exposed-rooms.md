@@ -56,6 +56,15 @@ row is drawn over the whole width of its room, solid blocks included, as the
 original draws it (a pool may be filled with solid-type blocks). Surface, body and
 the room's effect colour stop at the room's bounds.
 
+Rooms are rectangles of whole screens, so the room behind a door can lie on
+screens the current room never uses. A loaded neighbour shows there: over block
+`$83FF`, which the original leaves on most of them, and over rock that no passage
+of the current room touches (`sm_room_cover.h`), which other content uses instead.
+What the current room itself shows, air and wall faces included, always stays. In
+the original game the rock rule matters at four doors: `CFC9` door 1, `D340`
+door 1, `93FE` door 5 and `A56B` door 2. It also settles two neighbours at one
+place: beside `A471`, `A4B1` shows over the unused rock of `A6A1`.
+
 Hatch promotion requests a native column redraw when copied cells change. This
 keeps the visible cap synchronized after its opening PLM has completed.
 

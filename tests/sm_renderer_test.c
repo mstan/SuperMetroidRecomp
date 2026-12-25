@@ -1,5 +1,7 @@
 #include "sm_renderer.h"
 #include "sm_room_preview.h"
+#include "sm_room_art.h"
+#include "sm_room_cover.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1005,6 +1007,97 @@ static void resident_in_native_padding(void) {
   }
   ResetFixtureRenderer();memset(ram,0,sizeof(ram));memset(&ppu,0,sizeof(ppu));
 }
+/* A block of the 32x16 level the cover tests use. */
+static void cover_block(uint8_t *level,unsigned x,unsigned y,unsigned block) {
+  level[0x10002+2*(y*32+x)]=(uint8_t)block;level[0x10003+2*(y*32+x)]=(uint8_t)(block>>8);
+}
+static void room_cover(void) {
+  static uint8_t level[0x20000];static SmRoomRock rock;
+  memset(level,0,sizeof(level));level[0x7a5]=32;level[0x7a7]=16;
+  level[0xa000+8*0x44]=1;   /* block $044 has a picture, block $000 none */
+  /* Left screen: the room, a corridor in rock with a door on its right edge.
+   * Right screen: nothing the room uses. */
+  for (unsigned y=0;y<16;++y) for (unsigned x=0;x<32;++x)
+    cover_block(level,x,y,x>=16 ? 0x8123 : y>=6 && y<10 ? (x==15 ? 0x9000 : 0x00ff) : 0x8100+x+16*y);
+  SmRoomRockFind(level,&rock);
+  assert(rock.any && rock.screens[0]==2);
+  assert(SmRoomCoverAt(level,&rock,20*16+3,5)==SM_COVER_FILLER);
+  assert(SmRoomCoverAt(level,&rock,16*16,7*16)==SM_COVER_FILLER); /* beside the door */
+  assert(SmRoomCoverAt(level,&rock,15*16,7*16)==SM_COVER_SEEN);   /* the door itself */
+  assert(SmRoomCoverAt(level,&rock,4*16,7*16)==SM_COVER_SEEN);    /* air */
+  assert(SmRoomCoverAt(level,&rock,4*16,5*16+15)==SM_COVER_SEEN); /* the face of the ceiling */
+  assert(SmRoomCoverAt(level,&rock,4*16,4*16+15)==SM_COVER_WALL); /* behind it */
+  assert(SmRoomCoverAt(level,&rock,-1,0)==SM_COVER_NONE && SmRoomCoverAt(level,&rock,512,0)==SM_COVER_NONE);
+  /* A whole unused screen gives way to a neighbour's rock too, rock around
+   * the room only to what the neighbour shows, and the room itself never. */
+  assert(SmRoomYields(level,&rock,20*16,0,SM_COVER_FILLER) && SmRoomYields(level,&rock,20*16,0,SM_COVER_SEEN));
+  assert(!SmRoomYields(level,&rock,20*16,0,SM_COVER_NONE));
+  assert(!SmRoomYields(level,&rock,4*16,2*16,SM_COVER_WALL) && SmRoomYields(level,&rock,4*16,2*16,SM_COVER_SEEN));
+  assert(!SmRoomYields(level,&rock,4*16,7*16,SM_COVER_SEEN));
+  /* Passable blocks: unused when one picture fills a screen, not when empty. */
+  for (unsigned i=0;i<2;++i) {
+    for (unsigned y=0;y<16;++y) for (unsigned x=16;x<32;++x) cover_block(level,x,y,i ? 0x00ff : 0x0044);
+    SmRoomRockFind(level,&rock);
+    assert(SmRoomCoverAt(level,&rock,24*16,0)==(i ? SM_COVER_SEEN : SM_COVER_FILLER));
+  }
+  /* A passable block that looks like the unused screen's is rock as well. */
+  for (unsigned y=0;y<16;++y) for (unsigned x=16;x<32;++x) cover_block(level,x,y,0x8123);
+  cover_block(level,2,2,0x2123);cover_block(level,2,12,0x2102);
+  SmRoomRockFind(level,&rock);
+  assert(SmRoomCoverAt(level,&rock,2*16,2*16)==SM_COVER_FILLER && SmRoomCoverAt(level,&rock,2*16,12*16)==SM_COVER_SEEN);
+  /* One block of its own keeps a screen. $83FF stays nobody's. */
+  for (unsigned y=0;y<16;++y) for (unsigned x=16;x<32;++x) cover_block(level,x,y,0x8123);
+  cover_block(level,24,8,0x00ff);cover_block(level,31,0,0x83ff);
+  SmRoomRockFind(level,&rock);
+  assert(!rock.screens[0] && SmRoomCoverAt(level,&rock,24*16,8*16)==SM_COVER_SEEN);
+  assert(SmRoomCoverAt(level,&rock,25*16,8*16)==SM_COVER_SEEN && SmRoomCoverAt(level,&rock,27*16,8*16)==SM_COVER_WALL);
+  assert(SmRoomCoverAt(level,&rock,31*16,0)==SM_COVER_NONE && SmRoomYields(level,&rock,31*16,0,SM_COVER_FILLER));
+  /* In a screen the room partly uses, filler gives way to a neighbour's wall,
+   * its own wall does not. */
+  for (unsigned y=0;y<16;++y) for (unsigned x=0;x<16;++x) cover_block(level,x,y,0x8123);
+  SmRoomRockFind(level,&rock);
+  assert(rock.screens[0]==1 && SmRoomCoverAt(level,&rock,27*16,8*16)==SM_COVER_FILLER);
+  assert(SmRoomYields(level,&rock,27*16,8*16,SM_COVER_WALL) && !SmRoomYields(level,&rock,27*16,8*16,SM_COVER_FILLER));
+  cover_block(level,27,8,0x8124);SmRoomRockFind(level,&rock);
+  assert(SmRoomCoverAt(level,&rock,27*16,8*16)==SM_COVER_WALL && !SmRoomYields(level,&rock,27*16,8*16,SM_COVER_WALL));
+  level[0x7a5]=0;SmRoomRockFind(level,&rock);assert(!rock.any);
+}
+static void resident_in_unused_rock(void) {
+  /* The neighbour's place lies on a screen of the current room that holds one
+   * rock block, or some air as well. Both titles give the unused one up, on both
+   * draw paths: the original's recipes and none at all. */
+  static const SmRoomArt none={0};
+  for (unsigned native=0; native<2; ++native) for (unsigned original=0; original<2; ++original) for (unsigned used=0; used<2; ++used) {
+    ResetFixtureRenderer();SmRendererSetRom(NULL,0);SmRoomArtSet(original ? NULL : &none);
+    memset(ram,0,sizeof(ram));memset(&ppu,0,sizeof(ppu));
+    word(0x998,8);word(0x79b,0x91f8);word(0x7a5,32);word(0x7a7,16);word(0x911,256);
+    for (unsigned y=0; y<16; ++y) for (unsigned x=16; x<32; ++x)
+      word(0x10002+2*(y*32+x),used && x>=18 && x<22 && y>=3 && y<7 ? 0 : 0x8123);
+    ram[0x69]=1;ram[0xc002]=31;   /* the native path reads the machine's memory */
+    ppu.inidisp=15;ppu.bgmode=1;ppu.bgTileAdr=1;ppu.screenEnabled[0]=1;ppu.hScroll[0]=256;ppu.cgram[1]=31;
+    for (unsigned y=0; y<8; ++y) ppu.vram[4096+y]=255;
+    SmRoomScene *scene=calloc(1,SmRoomSceneBytes(1));assert(scene);
+    *scene=(SmRoomScene){.version=4,.count=1,.root=0x91f8,.ownership=1,.root_width=512,.root_height=256,.native=native!=0};
+    SmRoomImage *image=&scene->rooms[0];
+    if (native) {
+      SmRoomImage *root=&scene->native_root;memcpy(root->ram,ram,sizeof(root->ram));
+      root->placement=(SmRoomPlacement){.room=0x91f8,.state=0x920d,.width=512,.height=256,.right=512,.bottom=256};
+      for (unsigned y=0; y<8; ++y) root->vram[2*y]=255;
+    }
+    image->placement=(SmRoomPlacement){.room=0x9400,.state=0x940d,.x=256,.width=256,.height=256,
+        .left=256,.top=0,.right=512,.bottom=256};
+    image->ram[0x7a5]=image->ram[0x7a7]=16;image->ram[0x69]=1;image->ram[0xc003]=0x7c;
+    for (unsigned y=0; y<8; ++y) image->vram[2*y]=255;
+    assert(SmRendererLatchRooms(scene));free(scene);BeginFixtureFrame(ram,1);
+    for (unsigned y=1; y<=224; ++y) SmRendererCaptureLine(&ppu,y);
+    const SmViewport view={342,43,16.0/9,true};
+    assert(SmRendererEndFrame(stock) && SmRendererDraw(output,view,false,1));
+    /* Level 320,80 is the current room's own when it uses the screen. */
+    assert(output[80*view.width+view.extra+64]==(used ? 0xff0000u : 0x0000ffu));
+    assert(output[80*view.width+view.extra+200]==0x0000ffu);
+  }
+  SmRoomArtSet(NULL);ResetFixtureRenderer();memset(ram,0,sizeof(ram));memset(&ppu,0,sizeof(ppu));
+}
 static void resident_projectile_pixels(void) {
   const SmViewport view={342,43,16.0/9,true};
   for (unsigned logic=0; logic<2; ++logic) for (unsigned camera=0; camera<=128; camera+=128)
@@ -1744,6 +1837,8 @@ int main(int argc, char **argv) {
   resident_steam_pixels();
   carried_native_objects();
   resident_in_native_padding();
+  room_cover();
+  resident_in_unused_rock();
   resident_padding_keeps_root_objects();
   resident_projectile_pixels();
   resident_world_objects();
