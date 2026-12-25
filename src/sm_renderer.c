@@ -1028,9 +1028,22 @@ static bool escape_text_canvas(const uint8_t *ram) {
 }
 /* Extended spritemaps explicitly tag BG2 tilemap children with $FFFE
  * ($A0:944A/$96CA). Their tilemap is one moving object, not repeating room
- * scenery. Derive ownership from that ROM format rather than boss IDs. */
+ * scenery. Use the extended spritemap when present. */
 static SmBg2Object bg2_object(const SmSourceFrame *f, const SmSourceFrame *old, double alpha) {
   SmBg2Object result = {0};
+  /* Draygon's tilemap persists between extended sprite lists, even
+   * during the opening pass when the body waits above the room. */
+  if (read16(f->ram,0xf78)==0xde3f && SmRoomIs(read16(f->ram,0x79b),SM_ROLE_DRAYGON)) {
+    const uint8_t *owner=f->object_state_valid && read16(f->object_ram,0xf78)==0xde3f ?
+        f->object_ram : f->ram;
+    int x=(int16_t)(read16(owner,0xf7a)-read16(owner,0x911));
+    int y=(int16_t)(read16(owner,0xf7e)-read16(owner,0x915));
+    int dx,dy;
+    if (alpha<1 && bg2_owner_motion(f,old,0,&dx,&dy)) {
+      x=lerp_pixel(x+dx,x,alpha); y=lerp_pixel(y+dy,y,alpha);
+    }
+    return (SmBg2Object){true,x,y,false,false};
+  }
   if (!f->object_state_valid) return result;
   for (unsigned slot = 0; slot < 32; ++slot) {
     const uint8_t *e = f->object_ram + 0xf78 + slot * 64;
@@ -1046,8 +1059,9 @@ static SmBg2Object bg2_object(const SmSourceFrame *f, const SmSourceFrame *old, 
       tilemap |= child && read16(child, 0) == 0xfffe;
     }
     if (!tilemap) continue;
-    int x = (int)read16(e, 2) - (int)read16(f->object_ram, 0x911);
-    int y = (int)read16(e, 6) - (int)read16(f->object_ram, 0x915);
+    /* Actors crossing the top or left of the room use signed deltas. */
+    int x = (int16_t)(read16(e, 2) - read16(f->object_ram, 0x911));
+    int y = (int16_t)(read16(e, 6) - read16(f->object_ram, 0x915));
     int dx, dy;
     if (alpha < 1 && bg2_owner_motion(f, old, slot, &dx, &dy)) {
       x = lerp_pixel(x + dx, x, alpha); y = lerp_pixel(y + dy, y, alpha);
@@ -1074,7 +1088,8 @@ typedef struct SmBackgroundLine {
   bool screen_space;
   bool alarm_text;
   bool fx_surface;
-  bool object_canvas;
+  bool object_canvas, draygon;
+  bool one_screen;                    /* the room's one screen of this layer repeats beside it */
   int canvas_x, canvas_y, canvas_width, canvas_height, canvas_scroll_x;
 } SmBackgroundLine;
 /* Bit 11 is unused by the priority/layer/palette pixel encoding. A cleared
@@ -1134,6 +1149,13 @@ static SmBackgroundLine background_line(const SnesRenderRegisters *p, const uint
       b.canvas_scroll_x = 51 - object.x;
     b.canvas_x = object.x - ((object.x + b.canvas_scroll_x) & (b.canvas_width - 1));
     b.canvas_y = object.y - ((object.y + b.scroll_y) & (b.canvas_height - 1));
+    if (read16(room,0xf78)==0xde3f && SmRoomIs(read16(room,0x79b),SM_ROLE_DRAYGON)) {
+      /* Keep the copy nearest the body, even when the upper or lower
+       * wrap of BG2 falls inside the original 256-pixel view. */
+      b.draygon=true;
+      b.canvas_x=object.x-b.canvas_width/2;
+      b.canvas_y=object.y-b.canvas_height/2;
+    }
   }
   b.bpp = layer == 2 ? 2 : 4;
   b.base = ((p->bgTileAdr >> (layer * 4)) & 15) * 4096;
@@ -1144,6 +1166,7 @@ static SmBackgroundLine background_line(const SnesRenderRegisters *p, const uint
     b.room_width = (int)width * 16; b.room_height = (int)height * 16;
     b.camera_x = (int16_t)read16(room, 0x911); b.camera_y = (int16_t)read16(room, 0x915);
     b.world_x = b.camera_x; b.world_y = b.camera_y;
+    b.one_screen = layer == 1 && width == 16 && SmRoomIs(read16(room, 0x79b), SM_ROLE_REPEAT_BACKDROP);
   }
   /* $82:E36E installs the destination level before $82:E38E initializes
    * its camera and ring-buffer offsets. That one frame still scans out the
@@ -1191,7 +1214,7 @@ static uint16_t background_pixel(const SmBackgroundLine *b, const uint16_t *vram
     else return (uint16_t)((b->low << 12) | (2 << 8) | SM_PIXEL_OPAQUE_BLACK);
     margin = false;
   }
-  if (margin && b->object_canvas &&
+  if ((margin || b->draygon) && b->object_canvas &&
       (x < b->canvas_x || x >= b->canvas_x + b->canvas_width ||
        y < b->canvas_y || y >= b->canvas_y + b->canvas_height)) return 0;
   const uint16_t black=(uint16_t)((b->low << 12) | (2 << 8) | SM_PIXEL_OPAQUE_BLACK);
@@ -1214,6 +1237,9 @@ static uint16_t background_pixel(const SmBackgroundLine *b, const uint16_t *vram
     tile=glyph;px=x;py=y;
   } else if ((margin || hatch || b->alarm_text) && b->room) {
     int wx = b->world_x + x, wy = b->world_y + y;
+    /* The pipe gallery has transparent openings between its rails.
+     * Continue the one-screen brick layer behind them at its own scroll. */
+    if (margin && b->one_screen) wx=(unsigned)wx&255;
     uint16_t entry;
     if (b->revealed) {
       unsigned w = read16(b->room, 0x7a5), h = read16(b->room, 0x7a7);
@@ -1562,16 +1588,18 @@ static void power_bomb_windows(const SmSourceFrame *f, SmWideWindow rows[224]) {
         widths[i] = ended ? -1 : profile[i];
       }
     } else continue;
-    bool valid = true;
+    /* A profile change can overwrite only part of the HDMA table.
+     * Validate individual scanlines against both buffers: one stale
+     * row must not discard a good margin on the rest of the blast. */
+    bool valid[192];
     for (unsigned i = 0; i < 192; ++i) {
       int left = center - widths[i], right = center + widths[i];
       bool empty = widths[i] < 0 || right < 0 || left > 255;
       unsigned actual_left = f->ram[0xc406 + i], actual_right = f->ram[0xc506 + i];
-      if (empty ? actual_left <= actual_right :
-          actual_left != (unsigned)(left < 0 ? 0 : left) ||
-          actual_right != (unsigned)(right > 255 ? 255 : right)) valid = false;
+      valid[i]=empty ? actual_left>actual_right :
+          actual_left==(unsigned)(left<0 ? 0 : left) &&
+          actual_right==(unsigned)(right>255 ? 255 : right);
     }
-    if (!valid) continue;
     unsigned pointer = read16(old, 0x18d8 + slot * 2);
     if (pointer < 0x9800 || pointer > 0xa100 || (pointer - 0x9800) % 3 ||
         read16(old, 0x18da + slot * 2) != pointer + 0x901) continue;
@@ -1584,7 +1612,8 @@ static void power_bomb_windows(const SmSourceFrame *f, SmWideWindow rows[224]) {
       unsigned target = read16(left, 1), target_right = read16(right, 1);
       int width;
       if (target == 0xc606 && target_right == 0xc607) width = -1;
-      else if (target >= 0xc406 && target < 0xc4c6 && target_right == target + 256)
+      else if (target >= 0xc406 && target < 0xc4c6 && target_right == target + 256 &&
+               valid[target - 0xc406])
         width = widths[target - 0xc406];
       else continue;
       SnesRenderRegisters raster;
@@ -2531,6 +2560,8 @@ static uint8_t foreground_horizontal[SM_ROOM_RESIDENTS+1][0x3200];
 static uint16_t foreground_patterns[SM_ROOM_RESIDENTS+1];
 static uint8_t foreground_mattes[SM_ROOM_RESIDENTS+1];   /* palette entry */
 static bool foreground_bare_left[SM_ROOM_RESIDENTS+1];
+static uint32_t foreground_roles[SM_ROOM_RESIDENTS+1];   /* SmRoomRole bits */
+static uint16_t foreground_pattern_tops[SM_ROOM_RESIDENTS+1];   /* row */
 #include "sm_scenery.h"
 /* Unspecified natural walls meet the room's dark backdrop. Ship interiors
  * continue their horizontal structural bands, but never grow a floor,
@@ -2558,18 +2589,26 @@ static bool foreground_padding(const uint8_t *ram,unsigned block) {
    * from this room's definitions instead of guessing from its palette. */
   return (block>>12)==8 && !memcmp(ram+0xa000+(block&1023)*8,ram+0xa000+1023*8,8);
 }
+/* The palette entry a tile set's rock recedes into, the backdrop's by default. */
+static uint8_t foreground_set_matte(const uint8_t *ram) {
+  const SmRoomArt *art=g_sm_room_art;
+  const uint8_t *set=art->matte_count ? rom_bytes(0x8f,read16(ram,0x7bb)+3,1) : NULL;
+  for (unsigned i=0;set && i<art->matte_count;++i) if (art->mattes[i].tileset==*set) return art->mattes[i].colour;
+  return 0;
+}
 static void foreground_map(const uint8_t *ram,unsigned owner) {
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
   memset(foreground_fill[owner],0,sizeof(foreground_fill[owner]));
   memset(foreground_distance[owner],255,sizeof(foreground_distance[owner]));
   memset(foreground_horizontal[owner],0,sizeof(foreground_horizontal[owner]));
   foreground_styles[owner]=foreground_style(ram);
-  foreground_patterns[owner]=(uint16_t)scenery_rock_pattern(ram);
+  foreground_roles[owner]=SmRoomRolesOf(read16(ram,0x79b));
+  foreground_patterns[owner]=(uint16_t)scenery_rock_pattern(ram,&foreground_pattern_tops[owner]);
   scenery_prepare_layout(ram,owner);
   /* Pink Brinstar's cave background uses palette 2, shade 11 for
    * the blue-black recess. Follow that shade through palette fades. */
-  foreground_mattes[owner]=SmRoomIs(read16(ram,0x79b),SM_ROLE_CAVE_RECESS) ? 43 : 0;
-  foreground_bare_left[owner]=SmRoomIs(read16(ram,0x79b),SM_ROLE_BARE_LEFT);
+  foreground_mattes[owner]=(foreground_roles[owner]&SM_ROLE_CAVE_RECESS) ? 43 : foreground_set_matte(ram);
+  foreground_bare_left[owner]=(foreground_roles[owner]&SM_ROLE_BARE_LEFT)!=0;
   if (!w || !h || (uint64_t)w*h>0x3200) return;
   /* Four bounded sweeps extend only the cartridge's solid filler art.
    * Actual air, secrets, items and changed blocks retain their native art. */
@@ -2613,19 +2652,42 @@ static bool foreground_block(const uint8_t *ram,unsigned owner,int x,int y,unsig
     *texture=foreground_horizontal[owner][index]!=0;
   } else { *block=(tile>>12)==8 ? tile : 0;*distance=extra;*texture=true; }
   *texture=*texture && foreground_styles[owner]!=SM_FOREGROUND_MATTE && by>=0 && by<h;
-  if (*block && foreground_patterns[owner] && by>=0 && by<h) {
+  uint32_t roles=foreground_roles[owner];
+  /* An entire padding column can have no solid nearest neighbour.
+   * A verified source still owns that empty course. Never replace air
+   * at a door or overdraw a level cell outside the padding mask. */
+  if (foreground_patterns[owner] && by>=0 && by<h &&
+      (*block || foreground_padding(ram,tile)) && by>=foreground_pattern_tops[owner]) {
     *block=foreground_patterns[owner];*texture=true;
+  }
+  /* The Plasma Spark pipe has a single door-trigger cell drawn as
+   * sandstone. Continue its art but leave its BTS and collision intact. */
+  if ((roles&SM_ROLE_PIPE_TRIGGER) && bx<0 && by==41 && tile==0x9210 && foreground_patterns[owner]) {
+    *block=foreground_patterns[owner];*texture=true;
+  }
+  if (extra && by>=0 && by<h && (roles&SM_ROLE_WALL_COURSES) &&
+      (tile>>12)==8 && !foreground_padding(ram,tile)) {
+    /* The pipe traverses sand, a mechanical gallery, then sand again.
+     * Follow each course of the real wall rather than tiling one course. */
+    *texture=true;
+    if ((bx<0 ? -bx : bx-w+1)&1) *block^=0x400;
   }
   if (foreground_styles[owner]==SM_FOREGROUND_SHIP && extra && by>=0 && by<h && w>=2 && *texture) {
     /* Continue a two-column seam, only from actual wall panels. A
      * hatch, open corridor or padding cannot supply a plate. */
     int depth=bx<0 ? -bx-1 : bx-w;
     int inset=(depth&2) ? 1-(depth&1) : depth&1;
+    /* The second column here contains the Chozo's body. Continue
+     * only the support column beside it through the statue rows. */
+    if ((roles&SM_ROLE_STATUE_SIDE) && bx<0 && by>=6 && by<=10) inset=0;
     unsigned panel=read16(ram,0x10002+2*(by*w+(bx<0 ? inset : w-1-inset)));
     if ((*block>>12)==8 && (panel>>12)==8 && !foreground_padding(ram,panel))
       *block=panel^((depth&2) ? 0 : 0x400);
   }
   if (bx<0 && foreground_bare_left[owner]) return false;
+  /* A wall beside the camera wins over the underside of a connected
+   * room. Its ceiling/floor matte otherwise cuts steps through the wall. */
+  if ((by<0 || by>=h) && *block) *distance+=0x1000;
   if (foreground_styles[owner]==SM_FOREGROUND_SAVE && w==16 && h==16 &&
       (bx<0 || bx>=w) && by>=0 && by<h) {
     /* Never source a course from the doorway. Its live cap, passage and
@@ -2789,6 +2851,12 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
      * color math. Sample the live effect on both sides of the opening. */
     bool mist=fog && live_haze && read16(r,0x196e)==12 &&
         SmRoomIs(rooms->root,SM_ROLE_CLIMB_MIST) && SmRoomIs(image->placement.room,SM_ROLE_CLIMB_MIST);
+    /* Share live waves only when two water planes coincide in world
+     * space. Separate pools retain their own level, palette and FX. */
+    int surface=(int16_t)read16(r,0x195e);
+    bool joined=fog && fog->fx_room && read16(fog->fx_room,0x196e)==6 &&
+        read16(r,0x196e)==6 && surface>=0 &&
+        abs(image->placement.y+surface-fog->liquid_surface)<=2;
     if (mist) {
       p=*live_haze;
       tm=p.screenEnabled[0]; ts=p.screenEnabled[1];
@@ -2815,8 +2883,17 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
         if (cover>best[sx]) continue;
         best[sx]=(uint8_t)cover;
       }
-      if (!SmRoomSceneSample(image,wx,wy,camera_x,camera_y,layers)) continue;
+      if (!SmRoomSceneSample(image,wx,wy,camera_x,camera_y,layers,vram)) continue;
       if (mist) layers[2]=background_pixel(fog,vram,x,y+1,true);
+      if (joined && wy>=fog->liquid_surface-8 &&
+          SmRoomLiquidInside(r,wx-image->placement.x)) {
+        SmBackgroundLine wave=*fog;
+        wave.fx_room=r;
+        wave.camera_x=camera_x-image->placement.x;
+        wave.camera_y=camera_y-image->placement.y;
+        wave.liquid_surface=surface;
+        layers[2]=background_pixel(&wave,vram,x,y+1,true);
+      }
       if (mode7) {
         /* Mode7 stores an 8-bit map in each VRAM word's low byte and
          * packed pixels in its high byte. Mode1 bitplanes turn that native
@@ -2960,6 +3037,12 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
       unsigned enabled=p.screenEnabled[0]|p.screenEnabled[1];
       for (unsigned layer=1; layer<3; ++layer) {
         if (!(enabled&(1u<<layer))) continue;
+        /* A liquid stops at its room's bounds (background_pixel: beside the
+         * room), above and below it too. */
+        if (layer==2 && root_backgrounds[2].fx_room && (wy<0 || wy>=(int)rh*16)) {
+          backgrounds[2]=(uint16_t)((root_backgrounds[2].low<<12)|(2<<8)|SM_PIXEL_OPAQUE_BLACK);
+          continue;
+        }
         int x=wx-root_backgrounds[0].world_x,y=wy-root_backgrounds[0].world_y;
         if (p.mosaic&(1u<<layer)) {
           int size=(p.mosaic>>4)+1;
@@ -3170,10 +3253,10 @@ static bool native_world(uint32_t *out,SmViewport view,bool hud_anchored,const S
         SmRoomCover cover=neighbor_cover(rooms,i,wx,wy);
         if (cover<shown && neighbor_shown(rooms,wx,wy,cover)) { over=i;shown=cover; }
       }
-      if (over<rooms->count && SmRoomSceneSample(&rooms->rooms[over],wx,wy,cx,cy,layers)) {
+      if (over<rooms->count && SmRoomSceneSample(&rooms->rooms[over],wx,wy,cx,cy,layers,private_vram[SM_ROOM_RESIDENTS])) {
         image=&rooms->rooms[over];owner=over;
-      } else if (SmRoomSceneSample(root,wx,wy,cx,cy,layers)) image=root;
-      for (unsigned i=0;!image && i<rooms->count;++i) if (SmRoomSceneSample(&rooms->rooms[i],wx,wy,cx,cy,layers)) {
+      } else if (SmRoomSceneSample(root,wx,wy,cx,cy,layers,NULL)) image=root;
+      for (unsigned i=0;!image && i<rooms->count;++i) if (SmRoomSceneSample(&rooms->rooms[i],wx,wy,cx,cy,layers,private_vram[SM_ROOM_RESIDENTS])) {
         image=&rooms->rooms[i];owner=i;break;
       }
       if (!image) continue;
@@ -3613,7 +3696,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       reuse_center=false;
     }
     bool anchor_timer=ceres && viewport.extra && read16(f->ram,0x943) && ceres_timer(l);
-    if (anchor_timer || elevator_ride(f) || lift_fade || escape_edge) reuse_center=false;
+    if (anchor_timer || elevator_ride(f) || lift_fade || escape_edge || (mode==1 && background_lines[1].draygon)) reuse_center=false;
     SmViewport object_view=viewport;
     int object_y=y;
     if ((mode==1 || mode==7) && y>=30 && !hud_tail) { object_view.extra-=camera_dx; object_y+=camera_dy; }
@@ -3707,6 +3790,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     if (mode == 1 && !reuse_center && !displaced) for (unsigned layer = 0; layer < 3; ++layer) {
       if (!(enabled & (1u << layer)) ||
           (layer == 0 && background_lines[0].alarm_text) ||
+          (layer == 1 && background_lines[1].draygon) ||
           (layer == 2 && anchor_tail) ||
           ((scanout.mosaic & (1u << layer)) && (scanout.mosaic >> 4))) continue;
       native_layer[layer] = SnesRenderRegistersMode1TileRow(&scanout, l->vram, layer,
@@ -3737,7 +3821,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       if (!hud_tail) neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, preview_brightness,out + y * viewport.width,
           objects,l->palette,object_owners,row_rooms,old_rooms,alpha,&scanout,live_haze,&wide_windows[y],
-          fog ? &background_lines[2] : NULL,l->vram);
+          (fog || (mode==1 && background_lines[2].fx_room)) ? &background_lines[2] : NULL,l->vram);
       if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
           background_lines,objects,object_owners,brightness,preview_brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
       if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,
@@ -3862,7 +3946,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       neighboring_scenery(viewport, y, matte_x, matte_y,
           read16(f->ram, 0x7a5)*16, read16(f->ram, 0x7a7)*16, padding_screens, preview_brightness,out + y * viewport.width,
           objects,l->palette,object_owners,row_rooms,old_rooms,alpha,&scanout,live_haze,&wide_windows[y],
-          fog ? &background_lines[2] : NULL,l->vram);
+          (fog || (mode==1 && background_lines[2].fx_room)) ? &background_lines[2] : NULL,l->vram);
     if (!hud_tail) continue_foreground(viewport,y,matte_x,matte_y,f->ram,l->vram,l->palette,&scanout,
         mode==1 ? background_lines : NULL,objects,object_owners,brightness,preview_brightness,out+y*viewport.width,row_rooms,&wide_windows[y],live_haze);
     if (!hud_tail) scenery_portal_line(viewport,y,matte_x,matte_y,f->ram,&scanout,l->vram,l->palette,

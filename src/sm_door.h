@@ -2,12 +2,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "mods/sm_world.h"
+#include "sm_room_art.h"
 enum { SM_DOOR_SHUT, SM_DOOR_OPENING, SM_DOOR_OPEN, SM_DOOR_CLOSING };
 /* Native SpawnDoorClosingPLM indexes 8F:E68A with the full direction.
  * Directions 0..3 have zero entries and no arrival cap; their cap X/Y
  * fields can be placeholders and must never become synthetic bubbles. */
 static inline bool SmDoorHasArrivalCap(unsigned direction) {
   return direction>=4 && direction<8;
+}
+/* A tunnel without a bubble can lead to an entrance that has a hatch
+ * (sm_room_art.h `tunnels`). Use it for arrival and clearance only. The
+ * tunnel must stay unpaired for shot mirroring, or its always-open phase
+ * would unlock the room. */
+static inline bool SmDoorArrivalHatch(unsigned door,unsigned direction) {
+  return SmDoorHasArrivalCap(direction) || SmRoomTunnelDoor(door,direction);
 }
 static inline unsigned SmDoorWord(const uint8_t *p) { return p[0] | p[1]<<8; }
 static inline bool SmDoorHeader(unsigned h) {

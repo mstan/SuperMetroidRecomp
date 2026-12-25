@@ -97,6 +97,7 @@ static const uint32_t kRoomsRoutines[] = {
   0xB4BC82, 0x8483D7 /* SpawnHardcodedPlm, the escape door */,
   0x89AB82 /* LoadFXHeader */, 0x94A91F /* grapple block reaction */,
   0xA09E9A /* grapple against enemies */,
+  0xA5E91C /* the dead Spore Spawn's palette */,
 };
 static const SnesModDataRange kRoomsData[] = {
   {0x949EA6, 0x90},  /* block PLMs by BTS incl. door caps $40+ (sm_room_runtime.c:607/668) */
@@ -131,6 +132,8 @@ static const uint32_t kSeamlessRoutines[] = {
   0x88851C, 0x88D865, 0x8DC4D8, 0x90AC8D, 0x91DEE6, 0xA0884D, 0xA08A1E, 0xA08A9E,
   0x90AD22,  /* ResetProjectileData */
   0x89AB82, 0x82E97C,   /* LoadFXHeader, library background */
+  0x8085C6, 0x80858C,   /* the explored map, saved and loaded on an area change */
+  0xA5E91C,             /* the dead Spore Spawn's palette */
 };
 static const SnesModDataRange kSeamlessData[] = {
   {0x949EA6, 0x90},

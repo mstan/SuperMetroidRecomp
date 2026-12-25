@@ -140,7 +140,8 @@ static bool HudMatch(uint32_t rgb,uint32_t color,unsigned level) {
 static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
                              int stage_x,const uint8_t *wram) {
   unsigned state=Word(wram,kGameState);
-  if (!colors_live || state<7 || (state>=14 && state<=16) || state>19 || height<23 ||
+  /* The same slots remain on screen during pause and both fades. */
+  if (!colors_live || state<7 || state>19 || height<23 ||
       stage_x<0 || stage_x+200>width) return;
   static const struct { int x, width; uint32_t dark, fill, light; } slots[] = {
     { 80,24,0x481820,0xc03840,0xff8880}, /* missiles */
@@ -166,8 +167,12 @@ static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
         while (shade<3 && !HudMatch(rgb,selected[shade],level) && !HudMatch(rgb,normal[shade],level)) ++shade;
         if (shade==3 || !rgb) continue;
         bool active=HudMatch(rgb,selected[shade],level);
-        if (active && (x==0 || x==slots[i].width-1 || y==7 || y==22)) rgb=0xff60ad;
-        else if (active && (x==1 || x==slots[i].width-2 || y==8 || y==21)) rgb=0x9c9c9c;
+        /* Keep the pink and gray rim, with a tank-like glint along the
+         * lit edge and a shaded return. Preserve the icon and its cutouts. */
+        if (active && (x==0 || x==slots[i].width-1 || y==7 || y==22))
+          rgb=y==7 || (x==0 && y<16) ? 0xffb5de : y==22 ? 0xbd397b : 0xff60ad;
+        else if (active && (x==1 || x==slots[i].width-2 || y==8 || y==21))
+          rgb=y==8 || (x==1 && y<14) ? 0xffffff : 0x9c9c9c;
         else if (shade==0) rgb=slots[i].dark;
         else if (shade==1) rgb=slots[i].fill;
         else rgb=slots[i].light;

@@ -155,7 +155,7 @@ bool SmActiveDoorEvent(unsigned x,unsigned y,unsigned orientation,bool closing) 
   interp816_free(b.cpu); return ok;
 }
 static bool open_entrance(EntryBus *b,const uint8_t *definition) {
-  if (!SmDoorHasArrivalCap(definition[3])) return true;
+  if (!SmDoorArrivalHatch(word(g_ram+0x78d),definition[3])) return true;
   unsigned x,y; SmRoomArrivalCap(word(g_ram+0x78d),&x,&y);
   unsigned block=y*word(g_ram+0x7a5)+x;
   if (block>=word(g_ram+0x7a5)*word(g_ram+0x7a7)) return false;
@@ -221,8 +221,9 @@ void SmSeamlessDoor(uint32_t *inputs) {
   /* A single-faced exit has no matching PLM to animate the opposite
    * cap before entry. Open it after promotion, or the preview restores
    * the closed blocks over the loader's freshly opened passage. */
-  bool defer_arrival=upward_arrival || (crossing && SmDoorHasArrivalCap(definition[3]) &&
-      arrival_phase!=SM_DOOR_OPEN && arrival_phase!=SM_DOOR_OPENING);
+  bool defer_arrival=upward_arrival || (crossing && SmDoorArrivalHatch(door,definition[3]) &&
+      (!SmDoorHasArrivalCap(definition[3]) ||
+       (arrival_phase!=SM_DOOR_OPEN && arrival_phase!=SM_DOOR_OPENING)));
   EntryBus b={0}; b.bus=g_cpu;
   b.cpu=interp816_init(&b,read_entry,write_entry); if (!b.cpu) { leave_native(door,p.room,"out of memory");return; }
   uint8_t *previous=malloc(0x20000); uint16_t *previous_vram=malloc(0x10000);
@@ -258,6 +259,11 @@ void SmSeamlessDoor(uint32_t *inputs) {
    * crossings and are finally written into Ridley's departure image. New
    * destination scripts retain authority to append their own transfers. */
   put(0x334,0);put(0x2d0,0);
+  /* Match the area-change flag and map routines used at $82:DFAD
+   * and $82:DFBE. Save before changing $079F. The entry transaction
+   * rolls back both pages if a later step needs the normal scheduler. */
+  bool area_change=(definition[2]&0x40)!=0;
+  if (area_change) ok=entry_call(&b,0x8085c6,3);
   for (unsigned i=0; ok && i<sizeof(setup)/sizeof(*setup); ++i) {
     if (setup[i].pc==0xa08a1e) {
       /* The game starts the creatures while its camera is still one screen
@@ -268,6 +274,14 @@ void SmSeamlessDoor(uint32_t *inputs) {
       put(0xaf6,sx);put(0xafa,sy);put(0xb10,sx);put(0xb14,sy);
     }
     ok=entry_call(&b,setup[i].pc,setup[i].frame);
+  }
+  if (ok && area_change) ok=entry_call(&b,0x80858c,3);
+  /* Apply the husk's first palette instruction before publishing the
+   * immediate entry frame. The normal list remains in charge of the husk. */
+  if (ok && SmRoomIs(word(g_ram+0x7bb),SM_ROLE_SPORE_HUSK) && word(g_ram+0xf78)==0xdf3f &&
+      word(g_ram+0xf92)==0xe6b9 && word(RomPtr(0xa5e6b9))==0xe91c) {
+    b.cpu->y=0xe6bb;
+    ok=entry_call(&b,0xa5e91c,3);
   }
   if (ok) {
     /* Door entry scripts and boss setup have now run once, on actual entry.
@@ -314,6 +328,17 @@ void SmSeamlessDoor(uint32_t *inputs) {
        (entry_call(&b,0x82e071,3) && entry_call(&b,0x82e0d5,3)));
   }
   if (ok) {
+    /* The clear-only BG2 command in the defeated arena uses two
+     * fixed-source DMAs from $80:A29A. Both fetch the low byte, so the
+     * layer normally hidden by the door fade contains $3838. Match the
+     * authored blank word used by the adjacent preview and live boss. */
+    unsigned state=word(g_ram+0x7bb);
+    if (SmRoomIs(state,SM_ROLE_CLEARED_BG2) && word(RomPtr(0x8f0016u+state))==0xe113 &&
+        word(RomPtr(0x8fe113))==10 && !word(RomPtr(0x8fe115))) {
+      unsigned blank=word(RomPtr(0x80a29a));
+      for (unsigned i=0x4800;i<0x5000;++i)
+        if (g_ppu->vram[i]==(blank&255)*257) g_ppu->vram[i]=(uint16_t)blank;
+    }
     bool redraw=false;
     ok=SmRoomsHandoff(previous,previous_vram,g_ram,g_ppu->vram,&p,definition[3]&3,defer_arrival,&redraw);
     if (!ok) why=SmRoomsHandoffProblem();

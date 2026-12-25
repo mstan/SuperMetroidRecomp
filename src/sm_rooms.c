@@ -1018,7 +1018,7 @@ static void finish_door_arrival(uint8_t active[0x20000]) {
   unsigned direction=read_rom(NULL,0x830003u+transport_door);
   unsigned cx,cy; SmRoomArrivalCap(transport_door,&cx,&cy);
   if (word(active+0x78d)==transport_door && arrival_hatch_pending_body(active,direction,cx,cy)) return;
-  if (SmDoorHasArrivalCap(direction)) {
+  if (SmDoorArrivalHatch(transport_door,direction)) {
     DoorContext c={active,NULL,root,word(active+0x7bb),0,0};
     if (!door_change(&c,cx,cy,(direction&3)^1,true)) say_once(root,2,"the hatch behind the player did not close");
   }
@@ -1371,7 +1371,7 @@ bool SmRoomsValidate(const void *in, size_t size) {
   if (h.transport_door) {
     if (!SmWorldDoorHeader(h.transport_door) || !h.seamless ||
         ((read_rom(NULL,0x830003u+h.transport_door)&3)!=3 &&
-         !SmDoorHasArrivalCap(read_rom(NULL,0x830003u+h.transport_door)))) return false;
+         !SmDoorArrivalHatch(h.transport_door,read_rom(NULL,0x830003u+h.transport_door)))) return false;
     bool belongs=(read_rom(NULL,0x830000u+h.transport_door) |
         read_rom(NULL,0x830001u+h.transport_door)<<8)==h.root;
     unsigned n=0;const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)h.root,&n);

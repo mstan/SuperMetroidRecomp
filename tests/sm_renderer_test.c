@@ -589,8 +589,8 @@ static void shared_hud_liquid_map(void) {
   liquid->placement=(SmRoomPlacement){.width=2048,.height=256,.left=0,.top=0,.right=2048,.bottom=256};
   memcpy(liquid->ram,ram,sizeof(ram));memcpy(liquid->vram,ppu.vram,sizeof(liquid->vram));
   uint16_t layers[3];
-  assert(SmRoomSceneSample(liquid,776,199,768,0,layers) && layers[2]);
-  assert(SmRoomSceneSample(liquid,864,199,768,0,layers) && layers[2]);
+  assert(SmRoomSceneSample(liquid,776,199,768,0,layers,NULL) && layers[2]);
+  assert(SmRoomSceneSample(liquid,864,199,768,0,layers,NULL) && layers[2]);
   free(liquid);
   /* At the room's right edge the liquid stops with the room: surface, body and
    * the colour of the rows the game left blank ($184E), which otherwise tints
@@ -3152,15 +3152,18 @@ int main(int argc, char **argv) {
       }
       assert(SmRendererEndFrame(stock));
       assert(SmRendererDraw(output, view, false, 1));
-      unsigned rebuilt_lines = 0;
+      unsigned rebuilt_lines = 0, table_lines = 0;
       for (unsigned y = 0; y < 224; ++y) {
         unsigned row = (y + 1) % 192;
-        /* Without a verified table (faults 2 and 3) a row below the HUD whose
+        /* One stale row (fault 2) leaves the table to every other line. */
+        bool table = !fault || (fault == 2 && row != 100);
+        table_lines += table;
+        /* Without a verified row (faults 2 and 3) a line below the HUD whose
          * edge the original clipped still follows from its other edge: the
          * blast is symmetric about its center. Both clipped: all lit. */
         int first = ram[0xc406 + row], last = ram[0xc506 + row];
         bool rebuilt = false;
-        if (fault >= 2 && y >= 31 && first < last) {
+        if (fault >= 2 && !table && y >= 31 && first < last) {
           if (first == 0 && last == 255) { first = -10000; last = 10000; rebuilt = true; }
           else if (first == 0 && last > center && 2 * center - last < 0) { first = 2 * center - last; rebuilt = true; }
           else if (last == 255 && first < center && 2 * center - first > 255) { last = 2 * center - first; rebuilt = true; }
@@ -3168,7 +3171,7 @@ int main(int argc, char **argv) {
         rebuilt_lines += rebuilt;
         for (int x = -view.extra; x < 256 + view.extra; ++x) {
           int left = ram[0xc406 + row], right = ram[0xc506 + row];
-          if (!fault && (x < 0 || x >= 256)) {
+          if (table && (x < 0 || x >= 256)) {
             left = center - (180 - (int)row / 2);
             right = center + (180 - (int)row / 2);
           } else if (rebuilt) {
@@ -3181,8 +3184,8 @@ int main(int argc, char **argv) {
                  (x >= left && x <= right ? 0u : 0xff0000u));
         }
       }
-      assert(fault < 2 || rebuilt_lines);
-      assert(SmRendererGetStats().power_bomb_lines == (fault ? rebuilt_lines : 224u));
+      assert(fault < 3 || rebuilt_lines);
+      assert(SmRendererGetStats().power_bomb_lines == table_lines + rebuilt_lines);
     }
   }
   /* Grapple crosses X=256: native clipping stops its OAM loop, while the

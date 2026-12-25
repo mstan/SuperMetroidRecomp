@@ -95,8 +95,12 @@ bool SmActivityAugmentQueues(uint8_t *ram, unsigned extra) {
      * reversals. Bound the extra region to one jump on either side and
      * leave the ordinary horizontal activation and contact filters intact. */
     int lead=id==0xf353 && SmRoomIs(word(ram,0x79b),SM_ROLE_WALL_PIRATES) ? 96 : 0;
-    if ((int16_t)(radius + x - camera_x + extra) >= 0 &&
-        (int16_t)(radius + camera_x + 256 + extra - x) >= 0 &&
+    /* The crawler in the single-screen West Ocean connector turns
+     * around its roof while either hatch is in view. Keep only that
+     * patrol active through the turn. Contact still uses visibility. */
+    unsigned reach=extra+(id==0xdc3f && SmRoomIs(word(ram,0x79b),SM_ROLE_ROOF_CRAWLER) ? 128 : 0);
+    if ((int16_t)(radius + x - camera_x + reach) >= 0 &&
+        (int16_t)(radius + camera_x + 256 + reach - x) >= 0 &&
         (int16_t)(y + 8 + lead - camera_y) >= 0 &&
         (int16_t)(camera_y + 248 + lead - y) >= 0) {
       active[i] = true; changed = true;

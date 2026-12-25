@@ -1,22 +1,18 @@
 /* Presentation recipes at work (the tables: sm_room_art.h). All artwork comes
  * from the currently loaded cartridge. */
-static int scenery_hatch_left(const uint8_t *ram,int y) {
+static bool scenery_hatch(const uint8_t *ram,int y,const int *x) {
   const SmRoomArt *art=g_sm_room_art;
-  if (!art->hatch_count) return -1;
+  if (!art->hatch_count) return false;
   unsigned room=read16(ram,0x79b);
   for (unsigned i=0;i<art->hatch_count;++i) {
     const SmRoomHatch *h=&art->hatches[i];
-    if (h->room==room) return y>=h->top*16 && y<h->bottom*16 ? h->left*16 : -1;
+    if (h->room==room && y>=h->top*16 && y<h->bottom*16 &&
+        (!x || (*x>=h->left*16 && *x<h->left*16+4*16))) return foreground_room_visible(ram);
   }
-  return -1;
+  return false;
 }
-static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) {
-  int left=scenery_hatch_left(ram,y);
-  return left>=0 && x>=left && x<left+4*16 && foreground_room_visible(ram);
-}
-static bool scenery_hatch_line(const uint8_t *ram,int y) {
-  return scenery_hatch_left(ram,y)>=0 && foreground_room_visible(ram);
-}
+static bool scenery_hatch_frame(const uint8_t *ram,int x,int y) { return scenery_hatch(ram,y,&x); }
+static bool scenery_hatch_line(const uint8_t *ram,int y) { return scenery_hatch(ram,y,NULL); }
 static const SmSceneryPortal *scenery_portal(const uint8_t *ram) {
   const SmRoomArt *art=g_sm_room_art;
   for (unsigned i=0;i<art->portal_count;++i)
@@ -72,13 +68,13 @@ static unsigned scenery_source(const uint8_t *ram,unsigned x,unsigned y,unsigned
   unsigned block=read16(ram,0x10002+2*(y*w+x));
   return block==expected ? block : 0;
 }
-static unsigned scenery_rock_pattern(const uint8_t *ram) {
+static unsigned scenery_rock_pattern(const uint8_t *ram,uint16_t *top) {
   unsigned room=read16(ram,0x79b);
   for (unsigned i=0;i<g_sm_room_art->pattern_count;++i) {
     const SmRockPattern *p=&g_sm_room_art->patterns[i];
-    if (p->room==room) return scenery_source(ram,p->x,p->y,p->expected);
+    if (p->room==room) { *top=p->top;return scenery_source(ram,p->x,p->y,p->expected); }
   }
-  return 0;
+  *top=0;return 0;
 }
 static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigned y,unsigned original,unsigned current) {
   /* These are the hidden reverse caps inside the two declared pockets.
@@ -104,14 +100,24 @@ static bool scenery_back_cap(const uint8_t *ram,unsigned room,unsigned x,unsigne
 /* The spike wall is a live destructible column. Each course disappears
  * with its own source, so a return after the collapse stays unobstructed. */
 static unsigned scenery_spike_wall(const uint8_t *ram,int x,int y) {
-  if (x<0 || x>=32*16 || y<3*16 || y>=11*16 || read16(ram,0x7a5)!=128 || read16(ram,0x7a7)!=16 ||
+  if (x<0 || x>=32*16 || y<2*16 || y>=11*16 || read16(ram,0x7a5)!=128 || read16(ram,0x7a7)!=16 ||
       !SmRoomIs(read16(ram,0x79b),SM_ROLE_SPIKE_WALL)) return 0;
   unsigned by=(unsigned)y/16;
-  if (!scenery_source(ram,34,by,0xa49c) || !scenery_source(ram,32,by,by&1 ? 0x8140 : 0x8120)) return 0;
+  /* Bubbles can cross the upper lip by one block. Its lifetime is
+   * exactly that of the first destructible course below it. */
+  unsigned row=by==2 ? 3 : by;
+  if (!scenery_source(ram,34,row,0xa49c) || !scenery_source(ram,32,row,row&1 ? 0x8140 : 0x8120)) return 0;
   return scenery_source(ram,((unsigned)x/16)&1,by&1,(by&1 ? 0x8140 : 0x8120)+(((unsigned)x/16)&1));
 }
 static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y) {
   if (x<0 || y<0) return 0;
+  /* The tunnel's roof and underside are empty solid courses with a
+   * repeating cutout, rather than the all-blank filler used elsewhere. */
+  if ((foreground_roles[owner]&SM_ROLE_CUTOUT_ROCK) && x<16*16 && y<16*16 &&
+      read16(ram,0x7a5)==16 && read16(ram,0x7a7)==16 &&
+      ((y<32 && scenery_source(ram,x/16,y/16,0x8844)) ||
+       (y>=14*16 && scenery_source(ram,x/16,y/16,0x8044))))
+    return scenery_source(ram,0,4,0x8111);
   unsigned room=read16(ram,0x79b),bx=(unsigned)x/16,by=(unsigned)y/16;
   const SmRockLayout *layout=&scenery_layouts[owner];
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);

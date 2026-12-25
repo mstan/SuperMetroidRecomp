@@ -13,7 +13,16 @@ static bool clear(int x,int y) {
   memcpy(before,ram,sizeof(ram));bool result=SmDoorOpeningBodyClear(read_rom,NULL,ram,x,y);
   assert(!memcmp(before,ram,sizeof(ram)));return result;
 }
+/* A tunnel without a bubble can use its entrance's hatch, in the one direction
+ * and only where the title lists it. */
+static void tunnel_arrival(void) {
+  assert(!SmDoorHasArrivalCap(1) && SmDoorArrivalHatch(0x8e02,1));   /* Big Pink's hidden tunnel */
+  assert(!SmDoorArrivalHatch(0x8e02,0) && !SmDoorArrivalHatch(0x8922,1) && SmDoorArrivalHatch(0x8922,4));
+  static const SmRoomArt other={0};
+  SmRoomArtSet(&other);assert(!SmDoorArrivalHatch(0x8e02,1) && SmDoorArrivalHatch(0x8e02,5));SmRoomArtSet(NULL);
+}
 int main(void) {
+  tunnel_arrival();
   put(0x7a5,16);put(0x7a7,16);
   unsigned anchor=4*16+6;
   put(0x1c87,2*anchor);put(0x1d27,0xc000);

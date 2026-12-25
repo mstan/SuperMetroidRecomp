@@ -463,7 +463,7 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_executable(sm_dread_aim_test tests/sm_dread_aim_test.c)
     target_include_directories(sm_dread_aim_test PRIVATE src/mods ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
     add_test(NAME sm_dread_aim COMMAND sm_dread_aim_test)
-    add_executable(sm_door_passage_test tests/sm_door_passage_test.c)
+    add_executable(sm_door_passage_test tests/sm_door_passage_test.c src/sm_room_art.c)
     target_include_directories(sm_door_passage_test PRIVATE src ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
     add_test(NAME sm_door_passage COMMAND sm_door_passage_test)
     add_executable(sm_render_capture tools/sm_render_capture.c src/sm_renderer.c src/sm_video.c src/sm_mode7.c
