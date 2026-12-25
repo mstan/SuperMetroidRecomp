@@ -9,6 +9,13 @@ enum { SM_DOOR_SHUT, SM_DOOR_OPENING, SM_DOOR_OPEN, SM_DOOR_CLOSING };
 static inline bool SmDoorHasArrivalCap(unsigned direction) {
   return direction>=4 && direction<8;
 }
+/* Big Pink's hidden tunnel has no bubble, but the paired entrance
+ * in the hopper room has a gray kill-quota hatch at (30,6). Use it
+ * for arrival and clearance only. The tunnel must stay unpaired for
+ * shot mirroring, or its always-open phase would unlock the room. */
+static inline bool SmDoorArrivalHatch(unsigned door,unsigned direction) {
+  return SmDoorHasArrivalCap(direction) || (door==0x8e02 && direction==1);
+}
 static inline unsigned SmDoorWord(const uint8_t *p) { return p[0] | p[1]<<8; }
 static inline bool SmDoorHeader(unsigned h) {
   /* The Bomb Torizo hatch has its own wait-for-Bombs closing list and
