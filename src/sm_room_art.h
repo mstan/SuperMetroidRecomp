@@ -76,6 +76,8 @@ typedef enum SmRoomRole {
   SM_ROLE_SPORE_HUSK = 1u << 26,      /* state: the dead Spore Spawn still sets up its room */
   SM_ROLE_CLEARED_BG2 = 1u << 27,     /* state: the defeated boss's BG2 is cleared word by word */
   SM_ROLE_NARROW_BG2 = 1u << 28,      /* state: BG2 is one page wide */
+  SM_ROLE_DIG_APPROACH = 1u << 29,   /* one way into the excavation, alternate return */
+  SM_ROLE_INNER_HATCH = 1u << 30,    /* back-to-back hatches in a single allocation */
 } SmRoomRole;
 typedef struct SmRoomRoles { uint16_t room; uint32_t roles; } SmRoomRoles;   /* room or state header */
 

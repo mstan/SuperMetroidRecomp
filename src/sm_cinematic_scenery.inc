@@ -7,6 +7,8 @@ static bool cinematic_asteroid_map(unsigned map) {
   return map==0x909d || map==0x94f7 || map==0x9150 || map==0x90fe;
 }
 static bool cinematic_space_scene(const uint8_t *ram) {
+  /* The flash starts before the first sprite has a map. */
+  if (read16(ram,0x998)==30 && read16(ram,0x1f51)==0xbfda) return true;
   for (unsigned i=0;i<16;++i) {
     unsigned map=read16(ram,0x1a5d+i*2);
     if (cinematic_star_map(map) || cinematic_asteroid_map(map) ||

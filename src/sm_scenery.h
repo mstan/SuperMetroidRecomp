@@ -121,6 +121,13 @@ static unsigned scenery_rock_fill(const uint8_t *ram,unsigned owner,int x,int y)
   unsigned room=read16(ram,0x79b),bx=(unsigned)x/16,by=(unsigned)y/16;
   const SmRockLayout *layout=&scenery_layouts[owner];
   unsigned w=read16(ram,0x7a5),h=read16(ram,0x7a7);
+  /* Crateria's long tunnels use a flipped cutout on both outer courses.
+   * Keep air, doors, water and any blocks changed by the room untouched. */
+  if ((foreground_roles[owner]&SM_ROLE_CUTOUT_ROCK) && foreground_patterns[owner] &&
+      w>16 && h && (uint64_t)w*h<=0x3200 && bx<w && by<h &&
+      (by<foreground_pattern_tops[owner]+2u || by+2>=h) &&
+      (read16(ram,0x10002+2*(by*w+bx))&0xf3ff)==0x8044)
+    return foreground_patterns[owner];
   if (!layout->valid || layout->room!=room || layout->state!=read16(ram,0x7bb) ||
       !w || !h || (uint64_t)w*h>0x3200 || bx>=w || by>=h) return 0;
   unsigned original=layout->blocks[by*w+bx],current=read16(ram,0x10002+2*(by*w+bx));

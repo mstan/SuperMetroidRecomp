@@ -1,6 +1,7 @@
 #include "sm_room_collision.h"
 #include "sm_video.h"
 #include "sm_rooms.h"
+#include "sm_room_art.h"
 #include "sm_shot_view.h"
 #include "sm_activity.h"
 #include "mod_hook.h"
@@ -56,6 +57,15 @@ uint32 SmSpriteColumnHook(CpuState *cpu,uint32 pc24) {
 }
 uint32 SmRoomEntityHook(CpuState *cpu,uint32 pc24) {
   unsigned pc=pc24&0x7fffff;
+  if (pc==0x069a6c || pc==0x069b01) {
+    /* The two expanding rings test X before even computing Y. Keep the
+     * original angular step, vertical limit, hit test and expiry list. */
+    int extra=(int)SmActivityExtra(),x=(int16_t)cpu->A;
+    if (extra && !cpu->m_flag && !cpu->x_flag && cpu->X<36 && !(cpu->X&1) &&
+        SmRoomIs(SmShotWord(cpu->ram,0x79b),SM_ROLE_PHANTOON) &&
+        x>=-extra && x<256+extra) return pc24+7;
+    return 0;
+  }
   if (pc==0x208fd4) {
     entity_phase=1;
     (void)SmRoomsFilterActiveQueues(cpu->ram); /* queues it does not understand stay the game's own */

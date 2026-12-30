@@ -394,6 +394,17 @@ SmRoomRuntime *SmRoomRuntimeCreateConfigured(SmWorldRead read, void *context,
   }
   memcpy(r->ram+0xc000,r->ram+0xc200,512);
   if (!initialize_doors(r,state)) return r;
+  /* The cleared arena shares the live level. Its two short setup routines
+   * install the missing ceiling and spike edits without starting the boss.
+   * The item-room view must see the same cleared layout as a real return. */
+  if (SmRoomIs(state,SM_ROLE_NARROW_BG2) && (active[0xd829]&1) &&
+      word(r->ram+0x7a5)==32 && word(r->ram+0x7a7)==32) {
+    if (!call(r,0xa7c168,2) || !call(r,0xa7c171,2)) return r;
+    for (unsigned j=0;j<32;++j)
+      r->ram[0xc0c0+j]=r->ram[0xc2c0+j]=read(context,0xa786c7+j);
+    unsigned base=(r->ram[0x5d]&15)*8192+0x7e00;
+    if (base<=0xfe00) for (unsigned j=0;j<512;++j) r->vram[base+j]=read(context,0xa7a716+j);
+  }
   /* Fixed non-boss tiles may be room scenery (E23F supplies the Ceres lab).
    * Loading immutable bytes must not initialize or activate enemy logic. */
   if (!actors && !fixed_graphics(r)) return r;
@@ -614,7 +625,8 @@ static bool step_plms(SmRoomRuntime *r,bool items) {
   for (unsigned i=0; i<40; ++i) {
     unsigned header=word(r->ram+0x1c37+2*i);
     if (!header) continue;
-    if (items ? item_plm(header) : SmDoorHeader(header) || grapple_plm(header) || gate_plm(header)) { present=true;continue; }
+    if (items ? item_plm(header) : SmDoorHeader(header) || grapple_plm(header) || gate_plm(header) ||
+        ((header==0xb7b7 || header==0xb7bb) && SmRoomIs(word(r->ram+0x7bb),SM_ROLE_NARROW_BG2))) { present=true;continue; }
     /* Each native family advances once. Reserve the other family, stations
      * and entry scripts without executing their pre-instruction or draw. */
     suspended[i]=true; pre[i]=(uint16_t)word(r->ram+0x1cd7+2*i);
@@ -949,7 +961,22 @@ void SmRoomRuntimeBackground(SmRoomRuntime *r, const uint8_t vram[65536]) {
 }
 bool SmRoomRuntimeCapture(SmRoomRuntime *r,const uint8_t ram[0x20000],const uint16_t vram[0x8000]) {
   if (!r || r->error[0] || word(ram+0x79b)!=word(r->ram+0x79b) || word(ram+0x7bb)!=word(r->ram+0x7bb)) return false;
+  /* A departing blast belongs to the player. Do not leave its yellow
+   * subscreen, window channels or hit radius running in the old room. */
+  bool blast=(word(ram+0x592)&0x8000)!=0;
+  uint8_t colour[14];
+  if (blast) memcpy(colour,r->ram+0x69,sizeof(colour));
   memcpy(r->ram,ram,sizeof(r->ram));
+  if (blast) {
+    memcpy(r->ram+0x69,colour,sizeof(colour));
+    put(r,0x592,0);put(r,0xcea,0);put(r,0xcec,0);put(r,0xcee,0);
+    for (unsigned i=0; i<10; i+=2) {
+      unsigned list=word(ram+0x18cc+i),right=word(ram+0x18ce + i);
+      if (list>=0x8ace && list<0x8b14 && right>=0x8b80 && right<=0x8b8f) {
+        put(r,0x18b4+i,0);put(r,0x18b6+i,0);
+      }
+    }
+  }
   for (unsigned i=0; i<0x8000; ++i) { r->vram[2*i]=(uint8_t)vram[i]; r->vram[2*i+1]=(uint8_t)(vram[i]>>8); }
   /* A suspended resident has no authority over the actual player's body. */
   put(r,0xe12,1);
@@ -1075,12 +1102,24 @@ void SmRoomRuntimePromote(const SmRoomRuntime *r,uint8_t ram[0x20000],uint16_t v
     /* Restore the room's running liquid/animation phase after entry setup;
      * the native loader retains ownership of its DMA channels and scripts. */
     /* Door-specific FX may select a different liquid (or no liquid).
-     * Never replace that choice with a preview of a different entrance. */
-    if (word(ram+0x196e)==word(r->ram+0x196e) &&
+     * Speed Booster Hall uses identical graphics and liquid type on both
+     * visits. The return door selects a rising target, while the approach
+     * has already disabled its rise. Reusing that pool kills the quake
+     * as soon as the short residual shake from the item room expires. */
+    bool new_rise=SmRoomIs(word(ram+0x79b),SM_ROLE_QUAKE_PATH) &&
+        word(ram+0x197a)!=word(r->ram+0x197a);
+    if (!new_rise && word(ram+0x196e)==word(r->ram+0x196e) &&
         word(ram+0x1964)==word(r->ram+0x1964) &&
         word(ram+0x196a)==word(r->ram+0x196a))
       memcpy(ram+0x195c,r->ram+0x195c,0x198d-0x195c);
-    memcpy(ram+0x1e79,r->ram+0x1e79,0x1f4b-0x1e79);
+    memcpy(ram+0x1e79,r->ram+0x1e79,0x1ef1-0x1e79);
+    /* Room setup can install animated tile scripts the preview never ran.
+     * The Golden Four lists, for instance, release the souls and signal the
+     * sinking sequence after the statue helpers have deleted themselves.
+     * Transfer animation phase and VRAM only between matching script sets.
+     * The resident hatch and ordinary actor state above still apply. */
+    if (memcmp(ram+0x1ef5,r->ram+0x1ef5,12)) return;
+    memcpy(ram+0x1ef1,r->ram+0x1ef1,0x1f4b-0x1ef1);
     for (unsigned i=0; i<6; ++i) {
       unsigned destination=word(r->ram+0x1f3d+2*i)*2,bytes=word(r->ram+0x1f31+2*i);
       if ((destination&1) || (bytes&1) || destination>65536 || bytes>65536-destination) continue;

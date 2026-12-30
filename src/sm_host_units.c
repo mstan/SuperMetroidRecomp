@@ -79,7 +79,7 @@ static const SnesModDataRange kRendererTables[] = {
 
 /* ---- connected rooms (sm_room_runtime.c, sm_rooms.c, hooks) ------------ */
 static const uint32_t kRoomsHooks[] = {
-  /* entities */ 0xa08fd4, 0xa09168, 0xa0a391, 0x868104, 0x868124, 0x868118, 0x868091,
+  /* entities */ 0xa08fd4, 0xa09168, 0xa0a391, 0x868104, 0x868124, 0x868118, 0x868091, 0x869a6c, 0x869b01,
   0x8680fe, 0xa09419, 0x938070, 0x9381d0,
   /* enemy projectiles */ 0x868886, 0x86889e, 0x86889d, 0x8688b5,
   /* actors */ 0xa0c845, 0xa0c879,
@@ -100,6 +100,8 @@ static const uint32_t kRoomsRoutines[] = {
   0xA5E91C /* the dead Spore Spawn's palette */,
 };
 static const SnesModDataRange kRoomsData[] = {
+  {0xa7c168, 18}, {0xa786c7, 32}, {0xa7a716, 512}, /* cleared lair */
+  {0x869a6c, 7}, {0x869b01, 7}, /* horizontal ring bounds */
   {0x949EA6, 0x90},  /* block PLMs by BTS incl. door caps $40+ (sm_room_runtime.c:607/668) */
 };
 
