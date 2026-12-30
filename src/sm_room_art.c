@@ -22,7 +22,7 @@ static const SmRockPattern kPatterns[] = {
   {0x91f8,16,0,0x8111,0}, /* Landing Site: uninterrupted cave rock. */
   {0x92fd,16,0,0x8111,0}, /* Parlor. */
   {0x92b3,4,2,0x8111,0}, {0x93aa,1,2,0x8111,0},
-  {0x94fd,8,66,0x8111,64}, {0x965b,0,2,0x8911,0},
+  {0x94fd,8,66,0x8111,64}, {0x9552,0,0,0x8d11,0}, {0x965b,0,2,0x8911,0},
   {0x93fe,50,34,0x8111,0}, /* West Ocean. */
   {0x9461,0,0,0x8111,0}, /* The other side of the West Ocean hatch. */
   {0x948c,0,0,0x8111,0}, /* Kihunter shaft. */
