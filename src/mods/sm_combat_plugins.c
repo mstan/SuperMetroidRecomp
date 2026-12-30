@@ -13,9 +13,10 @@
  *     ($94:932D / $94:934C, X = $1E), whose JSL SpawnPLM ($94:933F /
  *     $94:935E) then spawns the shot block's own breaking PLM
  *     (kBlockShotBombedReactionShootablePlm, $94:9EA6) instead of the bomb
- *     block's. Those setups always break (respawning or not), so Samus goes
- *     through as through a bomb block. Power bomb, super missile and door
- *     blocks (BTS 8 and up) stay solid.
+ *     block's. Clear the temporary solid collision as soon as the matching
+ *     PLM exists. Power Bomb blocks (BTS 8/9) require their own option and
+ *     an acquired tank. Bomb blocks retain their native contact handler.
+ *     Super Missile, door and other special blocks stay solid.
  *   - Frozen enemies: Samus' solid-enemy collision ($A0:AA24) handles
  *     frozen and platform enemies alike. While screw attacking against a
  *     frozen non-platform enemy, not from above, the hook clears its freeze
@@ -71,7 +72,7 @@ enum {
   kGameState = 0x0998,
   kEquipped = 0x09A2, kBeams = 0x09A6,
   kCfgShoot = 0x09B2, kCfgItemSwitch = 0x09BA,
-  kPowerBombs = 0x09CE, kHudItem = 0x09D2,
+  kPowerBombs = 0x09CE, kMaxPowerBombs = 0x09D0, kHudItem = 0x09D2,
   kMoveType = 0x0A1F, kContactDamage = 0x0A6E, kHyperBeam = 0x0A76,
   kTimeFrozen = 0x0A78, kSamusX = 0x0AF6, kSamusY = 0x0AFA,
   kCollisionDir = 0x0B02, kDirChangedPose = 0x0B5E,
@@ -95,7 +96,7 @@ static uint32 At(uint32 pc24, uint16_t pc) { return (pc24 & 0xFF0000u) | pc; }
 
 /* Options of the enabled features; all false/zero when disabled. */
 static struct {
-  bool shot_blocks, frozen, with_speed;
+  bool shot_blocks, power_bomb_blocks, frozen, with_speed;
   bool magnet; uint16_t magnet_charge; uint32_t magnet_step;   /* 16.16 px */
   bool bomb_limit; uint16_t bombs, bomb_interval;
   bool combo_select;
@@ -120,10 +121,18 @@ static bool Breaking(const CpuState *cpu) {
   return index == 3 || (g.with_speed && (index == 1 || index == 2));
 }
 
-static bool BreakableShotBlock(const CpuState *cpu) {
-  uint16_t block = W(cpu, kCurBlock);
-  return (W(cpu, kLevelData + 2u * block) & 0xF000) == 0xC000 &&
-         cpu->ram[kBts + block] <= 7;
+/* Pick an ordinary break animation. The native Power Bomb setup tests a
+ * projectile slot that doesn't exist on body contact. Its single-cell
+ * animations match the ordinary respawning/permanent pair (0 and 4).
+ * Leave the actual BTS intact for the collision and respawn handlers. */
+static uint16_t ContactBreakPlm(const CpuState *cpu, unsigned block) {
+  if (block >= (kBts - kLevelData) / 2) return 0;
+  unsigned bts = cpu->ram[kBts + block];
+  if (bts > 7) {
+    if (bts > 9 || !g.power_bomb_blocks || !W(cpu, kMaxPowerBombs)) return 0;
+    bts = bts == 8 ? 0 : 4;
+  }
+  return SmModReadRom16(0x949EA6 + 2u * bts);
 }
 
 /* BlockColl_{Horiz,Vert}_CheckColl: JSR (table,X), X = block type * 2. */
@@ -149,7 +158,7 @@ uint32 SmCombatShotBlockDispatchHook(CpuState *cpu, uint32 pc24) {
   unsigned width=W(cpu,0x7a5),index=W(cpu,kCurBlock);
   if (INSTANT_DOORS_ON && width && SmDoorOpeningBodyClear(DoorRead,NULL,cpu->ram,
       (int)(index%width),(int)(index/width))) { cpu->X=0;return 0; }
-  if (SHOT_BLOCKS_ON && cpu->X == 0x18 && Breaking(cpu) && BreakableShotBlock(cpu))
+  if (SHOT_BLOCKS_ON && cpu->X == 0x18 && Breaking(cpu) && ContactBreakPlm(cpu, index))
     cpu->X = 0x1E;                                   /* bomb block handler */
   return 0;
 }
@@ -160,8 +169,35 @@ bool SmCombatShotBlockDispatchActive(void) {
 /* BlockColl_{Horiz,Vert}_BombBlock: JSL SpawnPLM with A = the PLM. */
 uint32 SmCombatShotBlockPlmHook(CpuState *cpu, uint32 pc24) {
   (void)pc24;
-  if (SHOT_BLOCKS_ON && BreakableShotBlock(cpu))
-    cpu->A = SmModReadRom16(0x949EA6 + 2u * cpu->ram[kBts + W(cpu, kCurBlock)]);
+  unsigned block = W(cpu, kCurBlock);
+  if (SHOT_BLOCKS_ON && Breaking(cpu) && block < (kBts - kLevelData) / 2 &&
+      (W(cpu, kLevelData + 2u * block) & 0xF000) == 0xC000) {
+    uint16_t plm = ContactBreakPlm(cpu, block);
+    if (plm) cpu->A = plm;
+  }
+  return 0;
+}
+
+/* Both shot setups ($84:CE6B and B3C1) leave type 8 until the PLM's first
+ * draw. A second body probe in the same movement can hit this solid cell
+ * and cancel the spin. Only remove it for a newly spawned matching PLM.
+ * A normal bomb setup already leaves type 0 or rejects contact. */
+uint32 SmCombatShotBlockSpawnedHook(CpuState *cpu, uint32 pc24) {
+  (void)pc24;
+  if (!SHOT_BLOCKS_ON || !Breaking(cpu)) return 0;
+  unsigned block = W(cpu, kCurBlock);
+  uint16_t plm = ContactBreakPlm(cpu, block);
+  if (!plm) return 0;
+  uint16_t tile = W(cpu, kLevelData + 2u * block);
+  if ((tile & 0xF000) != 0x8000) return 0;
+  unsigned slot = W(cpu, 0x1C27);
+  if (slot >= 80 || (slot & 1) || W(cpu, 0x1C37 + slot) != plm ||
+      W(cpu, 0x1C87 + slot) != 2u * block || W(cpu, 0xDE1C + slot) != 1) return 0;
+  if (cpu->ram[kBts + block] == 8)
+    SetW(cpu, 0x1E17 + slot, 0xC057); /* restore the Power Bomb icon */
+  SetW(cpu, kLevelData + 2u * block, tile & 0x0FFF);
+  cpu->_flag_C = 0;
+  cpu->P &= (uint8_t)~1u;
   return 0;
 }
 
@@ -379,8 +415,11 @@ static void SmScrewAttackActivate(void) {
   bool frozen = SmModOptionBool(PACKAGE, "screw-attack", "frozen-enemies", true);
   g.with_speed = SmModOptionBool(PACKAGE, "screw-attack", "speed", true);
   if (shot_blocks) {
-    static const uint32_t pcs[] = {0x949527, 0x94953E, 0x94933F, 0x94935E};
-    SmModUnit unit = {.name = "screw-attack shot blocks", .hooks = pcs, .hook_count = 4,
+    g.power_bomb_blocks = SmModSwitch(PACKAGE, "screw-attack", "power-bomb-blocks");
+    static const uint32_t pcs[] = {0x949527, 0x94953E, 0x94933F, 0x94935E, 0x949343, 0x949362};
+    static const uint32_t setup[] = {0x8484E7, 0x84CE6B, 0x84B3C1};
+    SmModUnit unit = {.name = "screw-attack shot blocks", .hooks = pcs, .hook_count = 6,
+        .routines = setup, .routine_count = 3,
         .data = kShotBlockPlms, .data_count = 1, .live = &g.shot_blocks};
     SmModArmUnit(&unit);
   }
