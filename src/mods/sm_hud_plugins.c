@@ -145,8 +145,11 @@ static void WeaponColorsDraw(uint32_t *pixels,int stride,int width,int height,
       stage_x<0 || stage_x+200>width) return;
   static const struct { int x, width; uint32_t dark, fill, light; } slots[] = {
     { 80,24,0x481820,0xc03840,0xff8880}, /* missiles */
-    {112,16,0x103820,0x289850,0x80f898}, /* supers */
-    {136,16,0x503810,0xd8a828,0xfff078}, /* power bombs */
+    /* Green and yellow hatches, BG palette entries $13..11 and $03..01.
+     * Keep the full-brightness ramps here so pause and fade frames use the
+     * same colours even while the room palette is being replaced. */
+    {112,16,0x295200,0x4aad39,0x8cef10}, /* supers */
+    {136,16,0x632900,0xbd7300,0xffb500}, /* power bombs */
     {160,16,0x102858,0x3878d8,0x90d8ff}, /* grapple */
     {184,16,0x383848,0xb8c0d0,0xffffff}, /* X-ray */
   };

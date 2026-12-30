@@ -1130,9 +1130,14 @@ static SmBackgroundLine background_line(const SnesRenderRegisters *p, const uint
     b.fx_room=room;
     b.liquid_surface=(int16_t)read16(room,fx_type==6 ? 0x195e : 0x1962);
   }
-  /* $A6:C23F hands BG2 to the escape typewriter at screen origin. Its
-   * single UI canvas must not repeat into the wider room. */
-  if (layer == 1 && escape_text_canvas(room)) {
+  if (layer==1 && SmRoomIs(read16(room,0x79b),SM_ROLE_DRAYGON) &&
+      (room[0xd82c]&1) && !read16(room,0xf78)) {
+    /* Retrieval ends by deleting the body, leaving the last BG2 map in
+     * VRAM. An empty canvas prevents a scroll wrap from resurrecting it. */
+    b.draygon=b.object_canvas=true;
+    b.canvas_width=b.canvas_height=0;
+  } else if (layer == 1 && escape_text_canvas(room)) {
+    /* $A6:C23F gives the escape typewriter a single screen-space canvas. */
     b.object_canvas = true;
     b.canvas_width = b.canvas_height = 256;
     b.canvas_scroll_x = b.scroll_x;
@@ -2191,6 +2196,11 @@ static void enemy_projectiles(const SmSourceFrame *f, const SmRasterLine *line,
       sy = lerp_pixel(sy + dy, sy, alpha);
     }
     if (sy < -128 || sy >= 384) continue;
+    /* The ring is part of the arena effect. It can extend over the side
+     * walls visually, without assigning its contacts to the room beyond. */
+    unsigned pre=read16(f->object_ram,0x1a03+offset);
+    if ((pre==0x9a45 || pre==0x9ada) &&
+        SmRoomIs(read16(f->ram,0x79b),SM_ROLE_PHANTOON)) clip=(SmObjectClip){0};
     unsigned gfx = read16(f->object_ram, 0x19bb + offset);
     enemy_map(line, p, 0x8d, read16(f->object_ram, 0x1b6b + offset), x, sy,
               gfx & 0xff00, gfx & 255, y, viewport, pixels,&clip);
@@ -2919,7 +2929,13 @@ static void neighboring_scenery(SmViewport view, int y, int camera_x, int camera
       /* The power bomb window is display-wide, even when the scene
        * under the flash belongs to another room. */
       bool blast=lit && wide->blast;
-      if (blast) pixel=*scanout;
+      if (blast) {
+        /* Hot rooms put lava on the main screen and the room itself
+         * on the subscreen. Replacing that subscreen with COLDATA would
+         * erase every wall above the surface inside the blast. */
+        if (!(tm&3) && (ts&3) && screens[0]==0x500) screens[0]=screens[1];
+        pixel=*scanout;
+      }
       if (lit) light_colour_math(&pixel,scanout);
       row[sx]=object_colour(&pixel,private_palettes[i],active_palette,preview_brightness,
           screens[0],screens[1],blast && in_window(scanout,5,x,view.extra,wide),object,object_owners[sx]);
@@ -3064,8 +3080,11 @@ static void continue_foreground(SmViewport view,int y,int cx,int cy,const uint8_
       if ((p.screenEnabled[sub]&16) && objects[sx]>screens[sub] &&
           (!(p.screenWindowed[sub]&16) || !in_window(&p,4,sx-view.extra,view.extra,wide))) screens[sub]=objects[sx];
     }
-    if (wide->light && root_registers && sx-view.extra>=wide->left && sx-view.extra<=wide->right)
+    if (wide->light && root_registers && sx-view.extra>=wide->left && sx-view.extra<=wide->right) {
+      if (wide->blast && !(p.screenEnabled[0]&3) && (p.screenEnabled[1]&3) && screens[0]==0x500)
+        screens[0]=screens[1];
       light_colour_math(&p,root_registers);
+    }
     row[sx]=object_colour(&p,palette,root_palette,owner==SM_ROOM_RESIDENTS ? brightness : resident_brightness,screens[0],screens[1],
         in_window(&p,5,sx-view.extra,view.extra,wide),objects[sx],owners[sx]);
   }
@@ -3309,9 +3328,12 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
   memset(out, 0, (size_t)viewport.width * 224 * sizeof(*out));
   unsigned state = read16(f->ram, 0x998);
   bool framed=scenery_native_frame(f->ram);
-  /* The scripted lab reveal starts inside the lab. Keep the threshold
-   * visible while the connected camera still shows the approach. */
-  if (framed && state==8 && f->rooms && f->rooms->camera_dx) framed=false;
+  /* Keep the composed lab view in standalone widescreen. Connected
+   * rooms can show the real staircase throughout the encounter. */
+  if (framed && state==8 && f->rooms) {
+    for (unsigned i=0; i<f->rooms->count; ++i)
+      if (SmRoomIs(f->rooms->rooms[i].placement.room,SM_ROLE_CERES_STAIRS)) framed=false;
+  }
   if (framed) hud_anchored=false;
   bool room = room_state(state);
   bool ceres=read16(f->ram,0x79f)==6;
@@ -3320,7 +3342,8 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       (phase==0xda51 || phase==0xda86 || phase==0xdad7);
   unsigned fx_type=read16(f->ram,0x196e);
   /* Connecting Ceres rooms can install the same haze with no FX header. */
-  bool ceres_haze=ceres && state==8 && read16(f->ram,0x1986)==0x2c;
+  bool ceres_haze=ceres && state==8 && (read16(f->ram,0x1986)==0x2c ||
+      (f->rooms && SmRoomIs(read16(f->ram,0x79b),SM_ROLE_CERES_LAB)));
   const SmRoomScene *rooms=f->rooms && (f->rooms->native || f->rooms->root==read16(f->ram,0x79b)) ? f->rooms : NULL;
   /* The death sequence takes over the entire palette, tilemap and OBJ list.
    * The last connected scene is frozen at the live gameplay frame. */
@@ -3331,7 +3354,17 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
   bool displaced=camera_dx || camera_dy;
   if (rooms) for (unsigned i=0; i<rooms->count; ++i) {
     for (unsigned j=0; j<0x8000; ++j) private_vram[i][j]=(uint16_t)read16(rooms->rooms[i].vram,2*j);
-    for (unsigned j=0; j<256; ++j) private_palettes[i][j]=(uint16_t)read16(rooms->rooms[i].ram,0xc000+2*j);
+    const uint8_t *adjacent=rooms->rooms[i].ram;
+    for (unsigned j=0; j<256; ++j) private_palettes[i][j]=(uint16_t)read16(adjacent,0xc000+2*j);
+    /* Phantoon restores the ship palette gradually before the power bit
+     * swaps the actual rooms and their actors. Only rows 4 and 5 differ
+     * between the two ship sets. Share the live fade, not an early victory. */
+    if (SmRoomIs(rooms->root,SM_ROLE_PHANTOON) && read16(f->ram,0xf78)==0xe4bf &&
+        read16(f->ram,0xfb2)==0xdb3d && !read16(f->ram,0xfb0) &&
+        read16(adjacent,0x7bb)==0xcc81) {
+      for (unsigned j=65;j<95;++j) if ((j&15)!=0 && (j&15)!=15)
+        private_palettes[i][j]=(uint16_t)read16(f->ram,0xc000+2*j);
+    }
   }
   if (rooms || (foreground_room_visible(f->ram) && viewport.extra)) prepare_foreground(f,rooms);
   if (rooms && rooms->native) {
@@ -3392,6 +3425,21 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
   uint8_t mode7_pixels[SM_MAX_WIDTH];
   SmWideWindow wide_windows[224];
   power_bomb_windows(f, wide_windows);
+  /* The stock window follows the native camera. During a handoff that
+   * camera jumps to the next screen while the displayed camera eases.
+   * Move the full window with the world, including its native portion. */
+  if (displaced && viewport.extra) {
+    SmWideWindow native[224];
+    memcpy(native,wide_windows,sizeof(native));
+    for (int y=30; y<224; ++y) {
+      int sy=y+camera_dy;
+      wide_windows[y]=sy>=30 && sy<224 ? native[sy] : (SmWideWindow){0};
+      if (!wide_windows[y].valid) continue;
+      wide_windows[y].left-=camera_dx;
+      wide_windows[y].right-=camera_dx;
+      wide_windows[y].project_center=true;
+    }
+  }
   bool power_bomb = false;
   for (unsigned y = 0; y < 224; ++y) power_bomb |= wide_windows[y].valid;
   bool suit = !power_bomb && suit_windows(f, wide_windows, viewport.extra);
@@ -3504,6 +3552,14 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
     bool hud_tail = room && hud_tail_line(f, y, &scanout);
     bool anchor_tail = hud_tail && hud_anchored && viewport.extra;
     if (hud_tail) scanout.hScroll[2] = 0;
+    /* The native escape haze changes its COLDATA channel ($88:DE10
+     * versus $88:DE15) at the next load. A connected lab still has the
+     * blue list when the countdown starts. Use its exact gradient on
+     * red across both rooms until the stairs load their own red list. */
+    bool alarm=ceres_haze && rooms && read16(f->ram,0x93f)>=2 &&
+        SmRoomIs(rooms->root,SM_ROLE_CERES_LAB) && y>=30 &&
+        (scanout.fixedColor&0x7c00) && !(scanout.fixedColor&0x3ff);
+    if (alarm) scanout.fixedColor>>=10;
     uint8_t brightness[32];
     for (unsigned c = 0; c < 32; ++c)
       brightness[c] = (uint8_t)(((c << 3) | (c >> 2)) * (scanout.inidisp & 15) / 15);
@@ -3547,8 +3603,14 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
       uint32_t *row=out+y*viewport.width;
       if (state==1) lab_sides(row,viewport,l,&scanout,brightness,y);
       else menu_sides(row,viewport,f->ram,y,&scanout);
-      /* The flight to Ceres is a stock cinematic (state 30), not the
-       * later Mode 7 escape. Keep every native pixel and extend only OBJ. */
+      /* The first 31 frames of the Ceres flight fade the fixed colour
+       * behind the moving stars. Composite that same backdrop in the
+       * margins, including rows with no objects at all. */
+      if (state==30 && viewport.extra && read16(f->ram,0x1f51)==0xbfda &&
+          !(scanout.inidisp&128) && (scanout.cgadsub&0x20)) {
+        uint32_t sky=colour(&scanout,l->palette,brightness,0x500,0x500,false);
+        for (int x=0; x<viewport.extra; ++x) row[x]=row[x+256+viewport.extra]=sky;
+      }
       if (state==30 && viewport.extra && cinematic_space_scene(f->ram) &&
           !(scanout.inidisp&128) && (scanout.screenEnabled[0]&16)) {
         uint16_t field[SM_MAX_WIDTH]={0};
@@ -3686,7 +3748,7 @@ bool SmRendererDraw(uint32_t *out, SmViewport viewport, bool hud_anchored, doubl
 #if SM_NATIVE_RASTER && SM_NATIVE_CENTER_REUSE
     bool foreign_center=false;
     for (int sx=viewport.extra; sx<viewport.extra+256; ++sx) if (foreign_objects[sx]) { foreign_center=true;break; }
-    reuse_center = !hatch_line && !(rooms && rooms->ownership) && !foreign_center && !displaced && mode == 1 && alpha >= 1 && native_centers[current][y] && !hud_tail &&
+    reuse_center = !alarm && !hatch_line && !(rooms && rooms->ownership) && !foreign_center && !displaced && mode == 1 && alpha >= 1 && native_centers[current][y] && !hud_tail &&
         !(viewport.extra && wide_windows[y].project_center);
     if (reuse_center) ++render_stats.native_center_lines;
 #endif

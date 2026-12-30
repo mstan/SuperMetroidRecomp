@@ -133,6 +133,17 @@ static bool hatch_locked(const DoorContext *c,unsigned x,unsigned y) {
  * failure is swept, the active room's is reported once. A shut far face is
  * asked again while the player's own face stands open, nothing else is until
  * the partner's phase changes. */
+static bool excavation_entry(const SmWorldDoor *d) {
+  /* The return hatch loads the dry version of the approach, one screen
+   * shorter. Pair its physical cap, but never redirect that return trip. */
+  return d->definition==0xa798 && SmRoomIs(d->source,SM_ROLE_DIG_APPROACH) &&
+      d->destination==0xd8c5 && d->direction==4 && d->block_x==31 && d->block_y==38 &&
+      d->arrival_x==1 && d->arrival_y==6;
+}
+static bool internal_hatch(const SmWorldDoor *d) {
+  return d->source==d->destination && SmRoomIs(d->source,SM_ROLE_INNER_HATCH) &&
+      (d->definition==0x8cee || d->definition==0x8d06) && d->block_y==118;
+}
 static void mirror_doors(uint8_t active[0x20000]) {
   DoorContext contexts[SM_ROOM_RESIDENTS+1]={{active,NULL,word(active+0x79b),word(active+0x7bb),0,0}};
   for (unsigned i=0; i<count; ++i) {
@@ -146,7 +157,7 @@ static void mirror_doors(uint8_t active[0x20000]) {
     const SmWorldDoor *doors=SmRoomPreviewDoors((uint16_t)a->room,&n);
     for (unsigned d=0; d<n; ++d) {
       const SmWorldDoor *out=&doors[d]; unsigned dir=out->direction&3;
-      if ((out->flags&0x80) || out->block_x<0 || !out->reciprocal) continue;
+      if ((out->flags&0x80) || out->block_x<0 || (!out->reciprocal && !excavation_entry(out))) continue;
       unsigned bx,by; SmRoomPreviewArrivalHatch(out,&bx,&by);
       int target_x=a->x+(out->block_x/16+dx[dir]-(int)bx/16)*256;
       int target_y=a->y+(out->block_y/16+dy[dir]-(int)by/16)*256;
@@ -156,6 +167,10 @@ static void mirror_doors(uint8_t active[0x20000]) {
         unsigned back_count=0,ax=0,ay=0; const SmWorldDoor *back=SmRoomPreviewDoors((uint16_t)b->room,&back_count),*reverse=NULL;
         for (unsigned k=0; k<back_count; ++k) {
           const SmWorldDoor *candidate=&back[k]; unsigned back_dir=candidate->direction&3;
+          if (excavation_entry(out) && candidate->definition==0xa8c4 &&
+              candidate->block_x==0 && candidate->block_y==6 && back_dir==1) {
+            reverse=candidate; ax=30; ay=38; break;
+          }
           if (candidate->destination!=a->room || back_dir!=(dir^1) || candidate->block_x<0 ||
               (candidate->flags&0x80)) continue;
           unsigned rx,ry; SmRoomPreviewArrivalHatch(candidate,&rx,&ry);
@@ -269,7 +284,7 @@ unsigned SmRoomsDoorPhase(uint16_t definition) {
  * Sand falls, elevators and special warp headers retain their native path. */
 static bool planar_shape(const SmWorldDoor *d) {
   unsigned dir=d->direction&3;
-  return d->reciprocal && !(d->flags&0x80) && d->block_x>=0 &&
+  return (d->reciprocal || excavation_entry(d)) && !(d->flags&0x80) && d->block_x>=0 &&
       (dir<2 ? (unsigned)d->block_x%16 : (unsigned)d->block_y%16)==(dir==0 || dir==2 ? 15u : 0u);
 }
 static bool linked_door(uint16_t definition) {
@@ -281,9 +296,16 @@ static bool planar_portal(const SmWorldDoor *d,SmRoomPlacement *p) {
   unsigned dir=d->direction&3;
   if (!planar_shape(d)) return false;
   static const int dx[4]={1,-1,0,0},dy[4]={0,0,1,-1};
+  if (internal_hatch(d)) {
+    const SmWorldRoom *room=SmRoomPreviewRoom(d->source);
+    if (!room || !linked_door(d->definition)) return false;
+    *p=(SmRoomPlacement){.room=d->source,.incoming=d->definition,
+        .width=room->width*256,.height=room->height*256};
+    return true;
+  }
   int x=(d->block_x/16+dx[dir]-d->arrival_x/16)*256;
   int y=(d->block_y/16+dy[dir]-d->arrival_y/16)*256;
-  bool paired=false;
+  bool paired=excavation_entry(d) && linked_door(d->definition);
   for (unsigned i=0; i<link_count && !paired; ++i) {
     unsigned reverse=links[i].a==d->definition ? links[i].b :
         links[i].b==d->definition ? links[i].a : 0;
@@ -951,6 +973,9 @@ bool SmRoomsCrossing(const uint8_t active[0x20000],uint16_t *definition,SmRoomPl
     bool span=dir<2 ? y>=d->block_y*16 && y<(d->block_y+4)*16 : x>=d->block_x*16 && x<(d->block_x+4)*16;
     bool trigger=dir<2 ? body_trigger(active,d,true,y,ry) : body_trigger(active,d,false,x,rx);
     bool crossed=dir==0 ? x>=plane : dir==1 ? x<plane : dir==2 ? y>=plane : y<plane;
+    /* Both triggers exist at the same coordinate. Only the side the
+     * camera is departing from can initiate a room reload. */
+    if (internal_hatch(d) && ((int)word(active+0x911)+128<plane)!=(dir==0)) continue;
     if (!span || !trigger || !crossed || !active_door(active,d) || !planar_portal(d,&p) || x-p.x<0 || x-p.x>=p.width || y-p.y<0 || y-p.y>=p.height) continue;
     *definition=d->definition; *destination=p; return true;
   }
@@ -1058,6 +1083,15 @@ bool SmRoomsHandoff(const uint8_t previous[0x20000],const uint16_t previous_vram
   unsigned old_room=word(previous+0x79b),old_state=word(previous+0x7bb);
   const SmWorldRoom *room=SmRoomPreviewRoom((uint16_t)old_room);
   if (!room || !p || word(active+0x79b)!=p->room) { handoff_problem="the game loaded another room"; return false; }
+  if (p->room==old_room && SmRoomIs(old_room,SM_ROLE_INNER_HATCH) && !p->x && !p->y) {
+    /* The loader ran the door ASM to switch scroll regions. There is
+     * only one physical room and one actor pool on both sides. */
+    memset(&active_world,0,sizeof(active_world));
+    camera_dx+=(int16_t)word(previous+0x911)-(int16_t)word(active+0x911);
+    camera_dy+=(int16_t)word(previous+0x915)-(int16_t)word(active+0x915);
+    pending_entry=rebased=true; transport_door=p->incoming;
+    return true;
+  }
   if (count==SM_ROOM_RESIDENTS) {
     bool arriving=false;
     for (unsigned i=0; i<count; ++i) if (residents[i].placement.room==p->room) arriving=true;

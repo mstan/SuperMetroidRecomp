@@ -21,6 +21,8 @@ static const SmRoomHatch kHatches[] = {
 static const SmRockPattern kPatterns[] = {
   {0x91f8,16,0,0x8111,0}, /* Landing Site: uninterrupted cave rock. */
   {0x92fd,16,0,0x8111,0}, /* Parlor. */
+  {0x92b3,4,2,0x8111,0}, {0x93aa,1,2,0x8111,0},
+  {0x94fd,8,66,0x8111,64}, {0x9552,0,0,0x8d11,0}, {0x965b,0,2,0x8911,0},
   {0x93fe,50,34,0x8111,0}, /* West Ocean. */
   {0x9461,0,0,0x8111,0}, /* The other side of the West Ocean hatch. */
   {0x948c,0,0,0x8111,0}, /* Kihunter shaft. */
@@ -35,6 +37,16 @@ static const SmRockPattern kPatterns[] = {
   {0xd27e,0,0,0x8210,0}, /* Upper sand passage. */
   {0xacb3,1,0,0x8164,0}, /* Bubble Mountain. */
   {0xb07a,1,0,0x8164,0}, /* Bubble passage to Speed Booster. */
+  {0xa253,1,4,0x8104,0}, /* Red Tower. */
+  {0xa521,0,2,0x818f,0}, {0xa56b,0,2,0x818f,0},
+  {0xb1e5,2,5,0x81ef,0}, {0xb236,5,32,0x81ef,0},
+  {0xb283,3,0,0x81ef,0}, {0xb6c1,2,0,0x81ef,0},
+  {0xcfc9,0,0,0x811d,0}, {0xd13b,0,0,0x8210,0},
+  {0xd1a3,1,1,0x80bb,0}, {0xd2aa,0,0,0x8210,0},
+  {0xd5a7,1,0,0x81e1,0}, {0xd617,0,0,0x81e1,0},
+  {0xd72a,2,0,0x81e1,0}, {0xd78f,9,0,0x81e1,0},
+  {0xd9aa,0,4,0x80be,0}, {0xd9fe,0,0,0x81e1,0},
+  {0xda2b,0,0,0x81e1,0},
   {0xa471,8,3,0x8131,0}, /* Kraid approach shaft plating. */
   {0xa4da,17,17,0x8131,0}, /* Lower passage outside the lair. */
   {0xd340,45,31,0x8210,0}, /* Plasma Spark: sandstone below the pocket. */
@@ -66,15 +78,22 @@ static const SmRoomRoles kRooms[] = {
   {0x91f8, SM_ROLE_LANDING_SHIP},
   {0x93fe, SM_ROLE_OPEN_WATER | SM_ROLE_OCEAN_SKY},   /* West Ocean */
   {0x9461, SM_ROLE_OPEN_WATER},
-  {0x96ba, SM_ROLE_METAL_SIDES | SM_ROLE_WALL_PIRATES | SM_ROLE_CLIMB_MIST},   /* Climb */
+  {0x92fd, SM_ROLE_NEUTRAL_LIGHT},
+  {0x96ba, SM_ROLE_NEUTRAL_LIGHT | SM_ROLE_METAL_SIDES | SM_ROLE_WALL_PIRATES | SM_ROLE_CLIMB_MIST},   /* Climb */
+  {0x92b3, SM_ROLE_CUTOUT_ROCK}, {0x965b, SM_ROLE_CUTOUT_ROCK},
+  {0x94fd, SM_ROLE_CUTOUT_ROCK | SM_ROLE_OPEN_WATER | SM_ROLE_OCEAN_SKY},
   {0x95d4, SM_ROLE_CUTOUT_ROCK},                      /* Landing Site tunnel */
   {0x968f, SM_ROLE_ROOF_CRAWLER},                     /* West Ocean connector */
-  {0x975c, SM_ROLE_CLIMB_MIST},                       /* Pit */
+  {0x975c, SM_ROLE_NEUTRAL_LIGHT | SM_ROLE_CLIMB_MIST},                       /* Pit */
   {0x9804, SM_ROLE_TORIZO_LOCK},
+  {0x9ad9, SM_ROLE_INNER_HATCH},
   {0x9d19, SM_ROLE_CAVE_RECESS}, {0x9d9c, SM_ROLE_CAVE_RECESS},   /* Pink Brinstar */
   {0x9e11, SM_ROLE_CAVE_RECESS}, {0x9e52, SM_ROLE_CAVE_RECESS},
   {0x9df3, SM_ROLE_SPORE_HUSK},                       /* $9DC7's cleared state */
-  {0xa0d2, SM_ROLE_WALL_COURSES},
+  {0x99bd, SM_ROLE_METAL_SIDES},
+  {0xd646, SM_ROLE_DIG_APPROACH | SM_ROLE_WALL_COURSES}, {0xd69a, SM_ROLE_WALL_COURSES},
+  {0xd8c5, SM_ROLE_WALL_COURSES}, {0xd6d0, SM_ROLE_WALL_COURSES},
+  {0x9e9f, SM_ROLE_NEUTRAL_LIGHT}, {0x9f11, SM_ROLE_NEUTRAL_LIGHT},
   {0xa107, SM_ROLE_NEUTRAL_LIGHT},                    /* first missile room */
   {0xa253, SM_ROLE_NEUTRAL_LIGHT}, {0xa2ce, SM_ROLE_NEUTRAL_LIGHT},
   {0xa471, SM_ROLE_NEUTRAL_LIGHT}, {0xa4da, SM_ROLE_NEUTRAL_LIGHT},
@@ -99,9 +118,6 @@ static const SmRoomRoles kRooms[] = {
   {0xe06b, SM_ROLE_CERES_STAIRS},
   {0xe0b5, SM_ROLE_CERES_LAB},
 };
-/* The non-bubble Norfair caverns use tile palette six's recessed burgundy.
- * The other Norfair sets retain their own backdrops. */
-static const SmTilesetMatte kMattes[] = {{10, 107}};
 /* Big Pink's hidden tunnel: the hopper room's entrance has a gray
  * kill-quota hatch at (30,6). */
 static const SmTunnelDoor kTunnels[] = {{0x8e02, 1}};
@@ -109,7 +125,8 @@ static const SmTunnelDoor kTunnels[] = {{0x8e02, 1}};
 const SmRoomArt kSmRoomArtOriginal = {
   kHatches, N(kHatches), kPatterns, N(kPatterns), kPortals, N(kPortals), kFills, N(kFills),
   kBackCaps, N(kBackCaps), kLayouts, N(kLayouts), kRooms, N(kRooms),
-  kMattes, N(kMattes), kTunnels, N(kTunnels),
+  0, 0, /* Recessed tunnels follow the live backdrop, including fades. */
+  kTunnels, N(kTunnels),
 };
 const SmRoomArt *g_sm_room_art = &kSmRoomArtOriginal;
 void SmRoomArtSet(const SmRoomArt *art) { g_sm_room_art = art ? art : &kSmRoomArtOriginal; }

@@ -48,7 +48,7 @@ name = "Screw attack breaks blocks and frozen enemies"
 author = "Adam (Adamf/n00btube, frozen enemies); Redux: ShadowOne333"
 source_name = "Super Metroid Redux (ShadowOne333)"
 source_url = "https://www.romhacking.net/hacks/4963/"
-description = "Screw attack breaks shot blocks (not power bomb, super missile or door blocks) and destroys frozen enemies instead of landing on them. Frozen enemies part by Adam (Screw Attack Frozen Enemies, as in Super Metroid Redux by ShadowOne333); also in Albert V.'s Ancient Chozo."
+description = "Spin through breakable blocks and destroy frozen enemies on contact. Super Missile blocks and locked doors keep their usual requirements. Frozen enemies part by Adam (Screw Attack Frozen Enemies, as in Super Metroid Redux by ShadowOne333); also in Albert V.'s Ancient Chozo."
 group = "Combat"
 default_enabled = false
 
@@ -56,7 +56,15 @@ default_enabled = false
 feature = "screw-attack"
 id = "shot-blocks"
 label = "Break shot blocks"
-description = "Screw attack breaks shot blocks, respawning or not."
+description = "Spin through shot blocks without losing momentum. Blocks that normally grow back still do."
+type = "boolean"
+default = true
+
+[[option]]
+feature = "screw-attack"
+id = "power-bomb-blocks"
+label = "Include Power Bomb blocks"
+description = "With Break shot blocks enabled, spin through Power Bomb blocks after collecting a Power Bomb tank. Uses no ammo."
 type = "boolean"
 default = true
 

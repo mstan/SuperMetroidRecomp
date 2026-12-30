@@ -170,6 +170,9 @@ static bool overlaps(int x, int y, int w, int h, int left, int top, int right, i
 }
 void SmRoomPreviewArrivalHatch(const SmWorldDoor *door,unsigned *x,unsigned *y) {
   SmWorldDoorHatch(&world,door,x,y);
+  /* The internal Green Brinstar door stores a screen-relative cap. */
+  if (door->source==door->destination && SmRoomIs(door->source,SM_ROLE_INNER_HATCH) &&
+      (door->direction&3)<2) *x=16*door->arrival_screen_x+(*x&15);
 }
 void SmRoomArrivalCap(unsigned definition, unsigned *x, unsigned *y) {
   unsigned a=0x830000u+definition;
@@ -222,6 +225,12 @@ void SmRoomPreviewPrepare(const uint8_t ram[0x20000], int left, int top, int rig
       int cl=from.left, ct=from.top, cr=from.right, cb=from.bottom;
       int plane_x=from.x+(d->block_x/16+(dir==0))*256;
       int plane_y=from.y+(d->block_y/16+(dir==2))*256;
+      /* The refill alcove fits in the upper cutout of the antechamber.
+       * Its right wall touches the top left of the arena, even though the
+       * only playable route goes out left and back through the lower door. */
+      if (SmRoomIs(active->header,SM_ROLE_BARE_LEFT) && d->definition==0x91b6 &&
+          dir==0 && x==active->width*256 && !y && plane_x==x)
+        cr=x+to->width*256;
       if (dir==0 && cl<plane_x) cl=plane_x;
       if (dir==1 && cr>plane_x) cr=plane_x;
       if (dir==2 && ct<plane_y) ct=plane_y;
@@ -325,6 +334,19 @@ static int heat_offset(const uint8_t *ram,int line) {
   }
   return 0;
 }
+/* Both ocean rooms stream BG2 a row at a time. Outside the active
+ * camera the library map in VRAM still contains the loader's fill. */
+static unsigned ocean_sky_tile(const uint8_t *ram,int x,int y,int *bx) {
+  unsigned phase=0;
+  for (unsigned band=0;band<23;++band) {
+    uint32_t descriptor=0x88aec1u+8*band;
+    if (y<(int)read_word(descriptor)) break;
+    phase=word(ram+read_word(descriptor+6)+2);
+  }
+  *bx=x+(int)phase;
+  unsigned source=read_word(0x88ada6u+2*(y/256));
+  return read_word(0x8a0000u+source+((y&255)/8)*64+2*(((unsigned)*bx/8)&31));
+}
 bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,uint16_t layers[3],const uint16_t *shared_vram) {
   if (!p || !layers) return false;
   const SmRoomPlacement *v=&p->placement;
@@ -350,7 +372,9 @@ bool SmRoomSceneSample(const SmRoomImage *p,int x,int y,int view_x,int view_y,ui
   unsigned type=word(p->ram+0x196e);
   if (type==2 || type==4) by+=heat_offset(p->ram,y-view_y);
   bool valid=true;
-  if (!(p->ram[0x91b]&1)) {
+  if (p->ram[0x91b]==0x81 && ly<1536 && SmRoomIs(v->room,SM_ROLE_OCEAN_SKY)) {
+    tile=ocean_sky_tile(p->ram,lx-cx,ly,&bx);by=ly;
+  } else if (!(p->ram[0x91b]&1)) {
     valid=bx>=0 && by>=0 && bx<(int)w*16 && by<(int)h*16;
     if (valid) tile=image_tile(p,word(p->ram+0x19602+2*((by/16)*w+bx/16)),bx,by);
   } else {
@@ -419,17 +443,7 @@ static bool preview_pixel_at(int x,int y,int view_x,int view_y,uint16_t *color,
     int bx=lx-cx+parallax(cx,p->scroll_x), by=ly-cy+parallax(cy,p->scroll_y);
     unsigned bt=0; bool background_valid=false;
     if (ram && ly<1536 && SmRoomIs(p->room,SM_ROLE_OCEAN_SKY)) {
-      /* West Ocean streams its original sky rows instead of a library BG2
-       * map. Its HDMA band phases remain in RAM when crossing this hatch. */
-      unsigned phase=0;
-      for (unsigned band=0;band<23;++band) {
-        uint32_t descriptor=0x88aec1u+8*band;
-        if (ly<(int)read_word(descriptor)) break;
-        phase=word(ram+read_word(descriptor+6)+2);
-      }
-      bx=lx-cx+(int)phase;by=ly;
-      unsigned source=read_word(0x88ada6u+2*(ly/256));
-      bt=read_word(0x8a0000u+source+((ly&255)/8)*64+2*(((unsigned)bx/8)&31));
+      bt=ocean_sky_tile(ram,lx-cx,ly,&bx);by=ly;
       background_valid=true;
     } else if (p->level_background) {
       if (bx>=0 && by>=0 && bx<p->width && by<p->height) {

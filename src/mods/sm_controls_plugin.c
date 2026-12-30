@@ -46,7 +46,7 @@ enum {
   kCfgAimDown = 0x09BC, kCfgAimUp = 0x09BE,
   kMissiles = 0x09C6, kSupers = 0x09CA,
   kMaxMissiles = 0x09C8, kMaxSupers = 0x09CC, kMaxPowerBombs = 0x09D0, kPowerBombs = 0x09CE,
-  kHudItem = 0x09D2,
+  kHudItem = 0x09D2, kTimeFrozen = 0x0A78,
   kStickDeadzone = 16000,
 };
 
@@ -87,15 +87,32 @@ static bool InGameplay(const uint8_t *wram) {
   return state == 7 || state == 8 || state == 18;
 }
 
+static bool Owned(const uint8_t *wram, int item);
+
+/* The HUD cycles before the visor tests Run in the same frame ($90:DCDD).
+ * Anticipate the switch, including pulses from the radial menu. The active
+ * visor can outlive slot 5 if the player cycles while scanning. */
+static bool XrayUsesRun(const uint8_t *wram, uint16_t buttons) {
+  if (Word(wram, kTimeFrozen)) return true;
+  if (!Owned(wram, 5)) return false;
+  unsigned item = Word(wram, kHudItem);
+  if (item == 5) return true;
+  if (!(buttons & HostButtons(Word(wram, kCfgItemSwitch)))) return false;
+  while (++item < 5)
+    if (Owned(wram, item)) return false;
+  return item == 5;
+}
+
 /* Invert the configured Run button before recording/exchange, so the guest
  * receives ordinary deterministic input. Menus and demos retain native input. */
 static uint16_t SmRunByDefault(uint16_t buttons, const SnesModInputContext *ctx) {
   if (!g_run_live || !ctx->wram || !InGameplay(ctx->wram)) return buttons;
+  if (XrayUsesRun(ctx->wram, buttons)) return buttons;
   return (uint16_t)(buttons ^ HostButtons(Word(ctx->wram, kCfgRun)));
 }
 
 static void SmRunByDefaultActivate(void) {
-  ArmControlUnit("run-by-default", 1, &g_run_live);
+  ArmControlUnit("run-by-default", 2, &g_run_live);
   snes_mod_register_input_transform(SmRunByDefault);
 }
 

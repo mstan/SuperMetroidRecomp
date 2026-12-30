@@ -180,6 +180,45 @@ static bool open_entrance(EntryBus *b,const uint8_t *definition) {
  * original sets when the body touches it. It is said once per passage, and
  * the passage is not tried again while the transition runs. */
 static uint16_t native_door;
+
+/* The power bomb is owned by the player. A door clears all HDMA channels,
+ * including the two adjacent window channels that advance the blast. Keep
+ * only that live pair. Allocate after destination FX, as on detonation,
+ * so the liquid blend runs before the window sets its high bit.
+ * The original paired lists still advance and release both channels. */
+static void carry_blast(EntryBus *b,const uint8_t *old,int dx,int dy) {
+  if (!(word(old+0x592)&0x8000)) return;
+  for (unsigned i=0; i<10; i+=2) {
+    unsigned list=word(old+0x18cc+i),right=word(old+0x18ce + i);
+    if (list<0x8ace || list>=0x8b14 || right<0x8b80 || right>0x8b8f ||
+        !word(old+0x18b4+i) || !word(old+0x18b6+i)) continue;
+    for (unsigned j=0;j<2;++j) {
+      unsigned channel=0x20+8*i+16*j;
+      if (word(old+0x18c0+i+2*j)!=(0x8800|channel)) return;
+    }
+    unsigned dst=0;
+    while (dst<10 && (word(g_ram+0x18b4+dst) || word(g_ram+0x18b6+dst))) dst+=2;
+    if (dst>=10) return;
+    for (unsigned base=0x18cc; base<=0x1950; base+=12)
+      memcpy(g_ram+base+dst,old+base+i,4);
+    for (unsigned j=0;j<2;++j) {
+      unsigned slot=dst+2*j,channel=0x20+8*slot;
+      unsigned dma=0x4300+channel;
+      put(0x18b4+slot,4<<(slot/2));
+      put(0x18c0+slot,0x8800|channel);
+      cpu_write16(&b->bus,0,(uint16_t)dma,(uint16_t)(0x2840+256*j));
+      cpu_write16(&b->bus,0,(uint16_t)(dma+2),(uint16_t)word(old+0x18d8+i+2*j));
+      cpu_write8(&b->bus,0,(uint16_t)(dma+4),0x89);
+      cpu_write8(&b->bus,0,(uint16_t)(dma+7),0x7e);
+      g_ram[0x85]|=g_ram[0x18b4+slot];
+    }
+    memcpy(g_ram+0xce2,old+0xce2,18);
+    put(0xce2,(int)word(old+0xce2)-dx);put(0xce4,(int)word(old+0xce4)-dy);
+    put(0x592,word(old+0x592));
+    memcpy(g_ram+0x74,old+0x74,3);
+    return;
+  }
+}
 static void leave_native(unsigned door,unsigned room,const char *why) {
   native_door=(uint16_t)door;
   fprintf(stderr,"[sm-seamless] native transition for %04X via %04X: %s\n",room,door,why);
@@ -274,6 +313,7 @@ void SmSeamlessDoor(uint32_t *inputs) {
       put(0xaf6,sx);put(0xafa,sy);put(0xb10,sx);put(0xb14,sy);
     }
     ok=entry_call(&b,setup[i].pc,setup[i].frame);
+    if (ok && setup[i].pc==0x89ab82) carry_blast(&b,previous,p.x,p.y);
   }
   if (ok && area_change) ok=entry_call(&b,0x80858c,3);
   /* Apply the husk's first palette instruction before publishing the
@@ -318,7 +358,12 @@ void SmSeamlessDoor(uint32_t *inputs) {
      * hatches must wait for the same complete clearance as upward carry;
      * closing a gray cap here can trap Samus above a downward entrance.
      * SmRoomsFrame restores the authored lock after the body is inside. */
-    defer_arrival|=boss && SmDoorHasArrivalCap(definition[3]);
+    /* The Kraidlet can shoot through a permanently open tunnel. Close
+     * this pair behind Samus only once she has cleared its inner lip. */
+    bool local_hatch=(door==0xa798 && SmRoomIs(word(previous+0x79b),SM_ROLE_DIG_APPROACH)) ||
+        (door==0x919e && SmRoomIs(p.room,SM_ROLE_NEUTRAL_LIGHT)) ||
+        (p.room==word(previous+0x79b) && SmRoomIs(p.room,SM_ROLE_INNER_HATCH));
+    defer_arrival|=(boss || local_hatch) && SmDoorHasArrivalCap(definition[3]);
     ok=ok && enemy_tiles(&b) && (defer_arrival ? true :
        ((arrival_phase==SM_DOOR_OPEN || arrival_phase==SM_DOOR_OPENING) && !boss ? true :
        entry_call(&b,0x82e8eb,2) && (boss || open_entrance(&b,definition)))) && entry_call(&b,0x82e97c,3) &&
