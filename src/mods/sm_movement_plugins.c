@@ -82,6 +82,7 @@ enum {
   kYSubSpeed = 0x0B2C, kYSpeed = 0x0B2E, kYSubAccel = 0x0B32, kYAccel = 0x0B34,
   kYDir = 0x0B36, kSpeedBoost = 0x0B3E,
   kExtraRun = 0x0B42, kExtraRunSub = 0x0B44,
+  kExtraXSub = 0x0B56, kExtraX = 0x0B58,
   kExtraYSub = 0x0B5A, kExtraY = 0x0B5C,
   kCollision = 0x0DD0, kYAccum = 0x0DEC, kYAccumSub = 0x0DEE,
   kTransHi = 0x0DC7,
@@ -137,9 +138,17 @@ uint32 SmMoveBallAnimationHook(CpuState *cpu, uint32 pc24) {
   unsigned movement = cpu->ram[kMoveType];
   bool ball = movement == 4 || movement == 8 || movement == 0x11 ||
       movement == 0x12 || movement == 0x13;
-  if (g.motion_ball_animation && ball &&
-      W(cpu, 0xAF6) == W(cpu, 0xB10) && W(cpu, 0xAF8) == W(cpu, 0xB12) &&
-      W(cpu, 0xAFA) == W(cpu, 0xB14) && W(cpu, 0xAFC) == W(cpu, 0xB16))
+  if (!g.motion_ball_animation || !ball) return 0;
+  /* On the ground compare with the platform's own 16.16 displacement,
+   * as consumed by Samus movement ($90:E47E, $90:923F). Keep subpixels
+   * and signed wraparound, including a lift travelling upwards. */
+  uint32_t dx = Get32(cpu, 0xAF6, 0xAF8) - Get32(cpu, 0xB10, 0xB12);
+  uint32_t dy = Get32(cpu, 0xAFA, 0xAFC) - Get32(cpu, 0xB14, 0xB16);
+  if (movement == 4 || movement == 0x11) {
+    dx -= Get32(cpu, kExtraX, kExtraXSub);
+    dy -= Get32(cpu, kExtraY, kExtraYSub);
+  }
+  if (!dx && !dy)
     return At(pc24, 0x8065); /* PLP; RTS, matching the animation entry's PHP */
   return 0;
 }
