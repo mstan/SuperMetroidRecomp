@@ -183,7 +183,8 @@ static uint16_t native_door;
 
 /* The power bomb is owned by the player. A door clears all HDMA channels,
  * including the two adjacent window channels that advance the blast. Keep
- * only that live pair, before destination FX allocate the remaining slots.
+ * only that live pair. Allocate after destination FX, as on detonation,
+ * so the liquid blend runs before the window sets its high bit.
  * The original paired lists still advance and release both channels. */
 static void carry_blast(EntryBus *b,const uint8_t *old,int dx,int dy) {
   if (!(word(old+0x592)&0x8000)) return;
@@ -195,15 +196,21 @@ static void carry_blast(EntryBus *b,const uint8_t *old,int dx,int dy) {
       unsigned channel=0x20+8*i+16*j;
       if (word(old+0x18c0+i+2*j)!=(0x8800|channel)) return;
     }
-    for (unsigned base=0x18b4; base<=0x1950; base+=12)
-      memcpy(g_ram+base+i,old+base+i,4);
+    unsigned dst=0;
+    while (dst<10 && (word(g_ram+0x18b4+dst) || word(g_ram+0x18b6+dst))) dst+=2;
+    if (dst>=10) return;
+    for (unsigned base=0x18cc; base<=0x1950; base+=12)
+      memcpy(g_ram+base+dst,old+base+i,4);
     for (unsigned j=0;j<2;++j) {
-      unsigned dma=0x4320+8*i+16*j;
+      unsigned slot=dst+2*j,channel=0x20+8*slot;
+      unsigned dma=0x4300+channel;
+      put(0x18b4+slot,4<<(slot/2));
+      put(0x18c0+slot,0x8800|channel);
       cpu_write16(&b->bus,0,(uint16_t)dma,(uint16_t)(0x2840+256*j));
       cpu_write16(&b->bus,0,(uint16_t)(dma+2),(uint16_t)word(old+0x18d8+i+2*j));
       cpu_write8(&b->bus,0,(uint16_t)(dma+4),0x89);
       cpu_write8(&b->bus,0,(uint16_t)(dma+7),0x7e);
-      g_ram[0x85]|=old[0x18b4+i+2*j];
+      g_ram[0x85]|=g_ram[0x18b4+slot];
     }
     memcpy(g_ram+0xce2,old+0xce2,18);
     put(0xce2,(int)word(old+0xce2)-dx);put(0xce4,(int)word(old+0xce4)-dy);
@@ -306,7 +313,7 @@ void SmSeamlessDoor(uint32_t *inputs) {
       put(0xaf6,sx);put(0xafa,sy);put(0xb10,sx);put(0xb14,sy);
     }
     ok=entry_call(&b,setup[i].pc,setup[i].frame);
-    if (ok && setup[i].pc==0x8882c1) carry_blast(&b,previous,p.x,p.y);
+    if (ok && setup[i].pc==0x89ab82) carry_blast(&b,previous,p.x,p.y);
   }
   if (ok && area_change) ok=entry_call(&b,0x80858c,3);
   /* Apply the husk's first palette instruction before publishing the
