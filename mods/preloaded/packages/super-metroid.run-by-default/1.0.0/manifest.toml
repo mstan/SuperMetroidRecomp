@@ -15,7 +15,7 @@ rom_sha256 = "12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72"
 [[feature]]
 id = "run-by-default"
 name = "Run by default (hold to walk)"
-description = "Invert your configured Run button during gameplay. Menus keep their normal controls."
+description = "Hold Run to walk. With X-ray selected, hold Run to scan and release to stop. Menus keep their normal controls."
 author = "SuperMetroidRecomp contributors"
 source_name = "Native configured-run-button inversion"
 source_url = "https://github.com/mstan/SuperMetroidRecomp"
